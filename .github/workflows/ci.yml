@@ -328,7 +328,9 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          npm version --no-git-tag-version "${GITHUB_REF_NAME#v}"
+          # --allow-same-version: package.json already carries the release version, and without it
+          # npm stops with "Version not changed" (why npm has neither 0.2.0 nor 0.3.0).
+          npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
           npm publish --access public
 
   maven:
@@ -380,6 +382,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test, dotnet-wrapper]
     runs-on: ubuntu-latest
+    # Trusted publishing: nuget.org trusts this repo's ci.yml (policy owner HYMMA, package LicenseManagement.Core)
+    # and swaps the job's GitHub OIDC token for a short-lived API key. No stored NuGet key.
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -402,8 +409,16 @@ jobs:
       - name: Pack
         run: dotnet pack wrappers/dotnet/LicenseManagement.Core/LicenseManagement.Core.csproj -c Release -p:Version="${GITHUB_REF_NAME#v}" -o nupkg
 
+      - name: NuGet login (trusted publishing)
+        id: nuget_login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1 (= v1.2.0)
+        with:
+          user: HYMMA
+
       - name: Push to NuGet
-        run: dotnet nuget push "nupkg/*.nupkg" --api-key "${{ secrets.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ steps.nuget_login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push "nupkg/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
 
   release:
     name: publish release binaries
