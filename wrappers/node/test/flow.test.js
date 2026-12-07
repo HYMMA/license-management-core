@@ -140,8 +140,9 @@ test.beforeEach(() => setState({
   failBody: '{}',
 }));
 
-function client({ baseUrl = null, licensePath = null } = {}) {
-  return new LicenseClient({
+function client({ baseUrl = null, licensePath = null,
+                  allowTestModeLicenses = undefined } = {}) {
+  const options = {
     productId: PRODUCT,
     clientApiKey: 'PUB_test',
     jwksJson: JWKS,
@@ -150,7 +151,11 @@ function client({ baseUrl = null, licensePath = null } = {}) {
     machineId: MACHINE,
     machineName: 'SHOP-FLOOR-01',
     licensePath,
-  });
+  };
+  if (allowTestModeLicenses !== undefined) {
+    options.allowTestModeLicenses = allowTestModeLicenses;
+  }
+  return new LicenseClient(options);
 }
 
 test('trial -> activate -> offline cache -> deactivate', () => {
@@ -163,6 +168,7 @@ test('trial -> activate -> offline cache -> deactivate', () => {
     assert.strictEqual(c.licenseId, 'LIC_01KWVTRYMCAGWHTCVBYFGNJDA0');
     assert.strictEqual(c.productName, 'CADshift Nesting');
     assert.notStrictEqual(c.trialEnd, null);
+    assert.strictEqual(c.liveMode, true); // the trial is a live license
 
     assert.strictEqual(c.activate('RCPT-CODE-1234'), LicenseStatus.Valid);
     assert.strictEqual(c.buyerEmail, 'jane@example.com');
@@ -300,5 +306,93 @@ test('import: genuine file installs, refusals leave the cache', () => {
     assert.strictEqual(fs.readFileSync(cache, 'utf8'), paid);
   } finally {
     other.close();
+  }
+});
+
+/* -- test-mode licenses (LiveMode false, from the sandbox) ------------- */
+
+const isTestModeError = (err) => err instanceof LicenseError &&
+  err.code === LicenseErrorCode.TestMode &&
+  err.detail.includes('test-mode license');
+
+test('test mode: refused online by default, nothing changes', async () => {
+  const cache = path.join(tmpDir, 'testmode-online.lic');
+  if (fs.existsSync(cache)) fs.rmSync(cache);
+
+  // first run: refused, nothing adopted or cached
+  await setState({ licenseCase: 'rs256-trial-testmode' });
+  let c = client({ licensePath: cache });
+  try {
+    assert.throws(() => c.check(), isTestModeError);
+    assert.strictEqual(c.licenseId, '');
+    assert.strictEqual(fs.existsSync(cache), false);
+  } finally {
+    c.close();
+  }
+
+  // a live license is held; the server then hands out a test-mode one:
+  // refused, the license held and the cache file stay
+  await setState({ licenseCase: 'rs256-trial-valid' });
+  c = client({ licensePath: cache });
+  try {
+    assert.strictEqual(c.check(), LicenseStatus.ValidTrial);
+    const before = fs.readFileSync(cache);
+
+    await setState({ licenseCase: 'rs256-trial-testmode' });
+    assert.throws(() => c.refresh(), isTestModeError);
+    assert.strictEqual(c.status, LicenseStatus.ValidTrial);
+    assert.strictEqual(c.licenseId, 'LIC_01KWVTRYMCAGWHTCVBYFGNJDA0');
+    assert.strictEqual(c.liveMode, true);
+    assert.ok(fs.readFileSync(cache).equals(before), 'cache byte-identical');
+  } finally {
+    c.close();
+  }
+});
+
+test('test mode: accepted online with the opt-in', async () => {
+  const cache = path.join(tmpDir, 'testmode-optin.lic');
+  if (fs.existsSync(cache)) fs.rmSync(cache);
+  await setState({ licenseCase: 'rs256-trial-testmode' });
+  const c = client({ licensePath: cache, allowTestModeLicenses: true });
+  try {
+    assert.strictEqual(c.check(), LicenseStatus.ValidTrial);
+    assert.strictEqual(c.liveMode, false);
+    assert.strictEqual(c.licenseId, 'LIC_01KWVTRYMCAGWHTCVBYFGNJDA0');
+    assert.strictEqual(fs.readFileSync(cache, 'utf8'),
+                       CASES['rs256-trial-testmode']);
+  } finally {
+    c.close();
+  }
+});
+
+test('test mode: import refused by default, installed with the opt-in', () => {
+  const cache = path.join(tmpDir, 'testmode-import.lic');
+  const testMode = CASES['rs256-trial-testmode'];
+  fs.writeFileSync(cache, CASES['rs256-paid-valid']);
+  const before = fs.readFileSync(cache);
+  const dead = 'http://127.0.0.1:1/api/';
+
+  let c = client({ baseUrl: dead, licensePath: cache });
+  try {
+    const r = c.importLicense(testMode);
+    assert.strictEqual(r.outcome, LicenseImportOutcome.TestModeLicense);
+    assert.strictEqual(r.succeeded, false);
+    assert.strictEqual(r.installedPath, null);
+    assert.ok(r.message.includes('test-mode license'), r.message);
+    assert.strictEqual(c.licenseId, '');
+    assert.ok(fs.readFileSync(cache).equals(before), 'cache byte-identical');
+  } finally {
+    c.close();
+  }
+
+  c = client({ baseUrl: dead, licensePath: cache, allowTestModeLicenses: true });
+  try {
+    const r = c.importLicense(testMode);
+    assert.ok(r.succeeded, r.message);
+    assert.strictEqual(r.installedPath, cache);
+    assert.strictEqual(c.liveMode, false);
+    assert.strictEqual(fs.readFileSync(cache, 'utf8'), testMode);
+  } finally {
+    c.close();
   }
 });

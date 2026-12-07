@@ -88,6 +88,10 @@ class LicenseErrorCode(enum.IntEnum):
     TRIAL_QUOTA_EXCEEDED = -13
     PAID_FORMAT_REQUIRED = -14
     PLAN_LIMIT_REACHED = -15
+    # A test-mode license (LiveMode false, from the license server's
+    # sandbox), refused unless the vendor's code opted in with
+    # LicenseClient(allow_test_mode_licenses=True) / verify(allow_test_mode=True).
+    TEST_MODE = -16
 
 
 class NetworkFailure(enum.IntEnum):
@@ -114,6 +118,9 @@ class LicenseImportOutcome(enum.IntEnum):
     WRONG_PRODUCT = 4
     WRONG_COMPUTER = 5
     WRITE_FAILED = 6
+    # A test-mode license, refused and not written (see
+    # LicenseClient's allow_test_mode_licenses).
+    TEST_MODE_LICENSE = 7
 
 
 class LicenseImportResult:
@@ -244,6 +251,11 @@ def _bind(lib: ctypes.CDLL) -> None:
     lib.hlm_ffi_verify.restype = c_i
     lib.hlm_ffi_verify.argtypes = [c_s, c_s, c_s, c_s, c_i64,
                                    ctypes.POINTER(c_i)]
+    lib.hlm_ffi_verify_ex.restype = c_i
+    lib.hlm_ffi_verify_ex.argtypes = [c_s, c_s, c_s, c_s, c_i64, c_i,
+                                      ctypes.POINTER(c_i)]
+    lib.hlm_ffi_set_allow_test_mode.restype = c_i
+    lib.hlm_ffi_set_allow_test_mode.argtypes = [c_p, c_i]
 
 
 def _enc(s: Optional[str]) -> Optional[bytes]:
@@ -293,16 +305,24 @@ def machine_name() -> str:
 def verify(jws: str, jwks_json: str,
            expected_product_id: Optional[str] = None,
            expected_machine_id: Optional[str] = None,
-           now: Optional[datetime] = None) -> LicenseStatus:
+           now: Optional[datetime] = None, *,
+           allow_test_mode: bool = False) -> LicenseStatus:
     """Offline one-shot: verify a signed license string and report its
     status at ``now`` (default: the system clock). Raises
-    :class:`LicenseError` when the string is tampered or malformed."""
+    :class:`LicenseError` when the string is tampered or malformed.
+
+    Test-mode licenses (LiveMode false, from the license server's sandbox)
+    are refused by default with ``LicenseErrorCode.TEST_MODE``.
+    ``allow_test_mode=True`` accepts one: set it only in your own test
+    builds, in code. A customer cannot enable it -- there is no environment
+    variable, file or registry value for it."""
     unix = 0 if now is None else int(now.timestamp())
     status = ctypes.c_int(0)
-    r = _lib().hlm_ffi_verify(_enc(jws), _enc(jwks_json),
-                              _enc(expected_product_id),
-                              _enc(expected_machine_id), unix,
-                              ctypes.byref(status))
+    r = _lib().hlm_ffi_verify_ex(_enc(jws), _enc(jwks_json),
+                                 _enc(expected_product_id),
+                                 _enc(expected_machine_id), unix,
+                                 1 if allow_test_mode is True else 0,
+                                 ctypes.byref(status))
     if r != 0:
         raise LicenseError(r)
     return LicenseStatus(status.value)
@@ -317,6 +337,15 @@ class LicenseClient:
 
     One instance per thread, or serialize calls yourself — same rule as the
     native handle it wraps.
+
+    ``allow_test_mode_licenses``: test-mode licenses (LiveMode false, from
+    the license server's sandbox, i.e. issued for a test API key) are
+    refused by default -- check/activate/deactivate/refresh raise
+    :class:`LicenseError` with ``LicenseErrorCode.TEST_MODE``, an import
+    returns ``LicenseImportOutcome.TEST_MODE_LICENSE``, nothing is cached and
+    a working license stays. Pass ``True`` only in your own test builds, in
+    code. A customer cannot enable it: it is never read from an environment
+    variable, file or registry.
     """
 
     def __init__(self, *, product_id: str, client_api_key: str,
@@ -325,7 +354,8 @@ class LicenseClient:
                  valid_days: int = 0,
                  machine_id: Optional[str] = None,
                  machine_name: Optional[str] = None,
-                 license_path: Optional[str] = None):
+                 license_path: Optional[str] = None,
+                 allow_test_mode_licenses: bool = False):
         if license_path:
             license_path = os.path.expanduser(license_path)
         self._h = _lib().hlm_ffi_create(
@@ -336,6 +366,13 @@ class LicenseClient:
             raise ValueError(
                 "hlm_ffi_create rejected the options (missing product/key/"
                 "JWKS, or no machine fingerprint available on this platform)")
+        # Only the bool True opts in: a truthy value such as the string
+        # "false" read from some setting must never turn it on.
+        if allow_test_mode_licenses is True:
+            r = _lib().hlm_ffi_set_allow_test_mode(self._h, 1)
+            if r != 0:
+                self.close()
+                raise LicenseError(r)
 
     # -- lifecycle ----------------------------------------------------- #
 

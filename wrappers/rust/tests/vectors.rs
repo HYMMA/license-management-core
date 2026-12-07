@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hymmalm::{LicenseError, LicenseStatus};
+use hymmalm::{LicenseError, LicenseStatus, VerifyOptions};
 use serde_json::Value;
 
 const VECTOR_FILES: &[&str] = &["vectors.json", "vectors-eddsa.json"];
@@ -74,18 +74,56 @@ fn all_vector_cases() {
     for fname in VECTOR_FILES {
         let vec = load(fname);
         let jwks = jwks_of(&vec);
-        for case in vec["Cases"].as_array().expect("Cases array") {
+        let cases = vec["Cases"].as_array().expect("Cases array");
+        assert!(
+            cases.iter().any(|c| c.get("TestMode").and_then(Value::as_bool) == Some(true)),
+            "{fname}: no TestMode case — the refusal would go untested"
+        );
+        for case in cases {
             let name = case["Name"].as_str().unwrap();
             let jws = case["Jws"].as_str().unwrap();
             let now = parse_now(case);
             let ctx = format!("{fname}/{name}");
+            let test_mode = case.get("TestMode").and_then(Value::as_bool).unwrap_or(false);
+            let opt_in = VerifyOptions { allow_test_mode_licenses: true };
             if case.get("Valid").and_then(Value::as_bool).unwrap_or(false) {
-                let status =
-                    hymmalm::verify(jws, &jwks, None, None, now).unwrap_or_else(|e| {
-                        panic!("{ctx}: expected Ok, got {e} (code {})", e.code)
-                    });
-                if let Some(expected) = case.get("ExpectedStatus").and_then(Value::as_str) {
-                    assert_eq!(status, status_by_name(expected), "{ctx}");
+                let expected = case
+                    .get("ExpectedStatus")
+                    .and_then(Value::as_str)
+                    .map(status_by_name);
+                if test_mode {
+                    // Refused by default, by both entry points.
+                    let err = hymmalm::verify(jws, &jwks, None, None, now)
+                        .expect_err(&format!("{ctx}: test-mode license must be refused"));
+                    assert_eq!(err.code, LicenseError::TEST_MODE, "{ctx}: {err}");
+                    assert!(err.is_test_mode(), "{ctx}");
+                    let err = hymmalm::verify_with_options(
+                        jws, &jwks, None, None, now, VerifyOptions::default(),
+                    )
+                    .expect_err(&format!("{ctx}: default options must refuse"));
+                    assert_eq!(err.code, LicenseError::TEST_MODE, "{ctx}: {err}");
+                    // Accepted with the vendor's opt-in.
+                    let status = hymmalm::verify_with_options(jws, &jwks, None, None, now, opt_in)
+                        .unwrap_or_else(|e| {
+                            panic!("{ctx}: expected Ok with opt-in, got {e} (code {})", e.code)
+                        });
+                    if let Some(expected) = expected {
+                        assert_eq!(status, expected, "{ctx} (opt-in)");
+                    }
+                } else {
+                    let status =
+                        hymmalm::verify(jws, &jwks, None, None, now).unwrap_or_else(|e| {
+                            panic!("{ctx}: expected Ok, got {e} (code {})", e.code)
+                        });
+                    if let Some(expected) = expected {
+                        assert_eq!(status, expected, "{ctx}");
+                    }
+                    // The opt-in changes nothing for a live license.
+                    let status = hymmalm::verify_with_options(jws, &jwks, None, None, now, opt_in)
+                        .unwrap_or_else(|e| panic!("{ctx}: opt-in: {e}"));
+                    if let Some(expected) = expected {
+                        assert_eq!(status, expected, "{ctx} (opt-in)");
+                    }
                 }
             } else {
                 let err: LicenseError = hymmalm::verify(jws, &jwks, None, None, now)

@@ -28,6 +28,13 @@ class LicenseException extends \RuntimeException
     public const TRIAL_QUOTA_EXCEEDED = -13;
     public const PAID_FORMAT_REQUIRED = -14;
     public const PLAN_LIMIT_REACHED = -15;
+    /**
+     * A test-mode license (LiveMode false, from the license server's sandbox)
+     * was refused. Refused by default; your own test builds opt in with the
+     * client's allowTestModeLicenses option (or verify()'s $allowTestMode).
+     * A refused license changes nothing: the license held and the cache stay.
+     */
+    public const TEST_MODE = -16;
 
     public readonly string $detail;
 

@@ -35,6 +35,18 @@
 //! let status = hymmalm::verify(&jws_string, &jwks_json, None, None, None)?;
 //! # Ok::<(), hymmalm::LicenseError>(())
 //! ```
+//!
+//! ## Test-mode licenses
+//!
+//! A license issued by the license server's sandbox (a test API key;
+//! `LiveMode` false in the payload) is refused by default: the client calls
+//! fail with [`LicenseError::TEST_MODE`] (`-16`), an import answers
+//! [`LicenseImportOutcome::TestModeLicense`], and [`verify`] fails with `-16`.
+//! Your own test builds opt in with
+//! [`LicenseClientOptions::allow_test_mode_licenses`] /
+//! [`verify_with_options`]. The opt-in exists only in code — never an
+//! environment variable, file or registry value — so a customer cannot
+//! enable it in your shipped build.
 
 pub mod ffi;
 
@@ -138,6 +150,10 @@ pub enum LicenseImportOutcome {
     WrongComputer = 5,
     /// The file could not be written to the license path.
     WriteFailed = 6,
+    /// A test-mode license (from the license server's sandbox), refused
+    /// because the client was not created with
+    /// [`LicenseClientOptions::allow_test_mode_licenses`]. Nothing was written.
+    TestModeLicense = 7,
 }
 
 impl LicenseImportOutcome {
@@ -150,6 +166,7 @@ impl LicenseImportOutcome {
             4 => LicenseImportOutcome::WrongProduct,
             5 => LicenseImportOutcome::WrongComputer,
             6 => LicenseImportOutcome::WriteFailed,
+            7 => LicenseImportOutcome::TestModeLicense,
             _ => return None,
         })
     }
@@ -196,6 +213,7 @@ impl LicenseImportResult {
 /// | -13 | trial quota exceeded |
 /// | -14 | paid format required |
 /// | -15 | plan limit reached |
+/// | -16 | test-mode license refused ([`LicenseError::TEST_MODE`]) |
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LicenseError {
     pub code: i32,
@@ -203,8 +221,20 @@ pub struct LicenseError {
 }
 
 impl LicenseError {
+    /// `-16`: the license is a test-mode (sandbox, `LiveMode` false) license
+    /// and this client did not opt in with
+    /// [`LicenseClientOptions::allow_test_mode_licenses`] (or
+    /// [`VerifyOptions::allow_test_mode_licenses`]). The held license and the
+    /// cache file are unchanged.
+    pub const TEST_MODE: i32 = -16;
+
     fn new(code: i32, detail: String) -> LicenseError {
         LicenseError { code, detail }
+    }
+
+    /// `true` for [`LicenseError::TEST_MODE`].
+    pub fn is_test_mode(&self) -> bool {
+        self.code == Self::TEST_MODE
     }
 
     /// The native core's short name for `code` (e.g. `"signature invalid"`).
@@ -252,6 +282,25 @@ pub struct LicenseClientOptions {
     pub machine_name: Option<String>,
     /// `None` => no offline cache; else the `.lic` cache file.
     pub license_path: Option<PathBuf>,
+    /// Accept test-mode licenses (`LiveMode` false, issued by the license
+    /// server's sandbox for a test API key). Default `false`: such a license
+    /// is refused everywhere — [`LicenseClient::check`] and friends fail with
+    /// [`LicenseError::TEST_MODE`], an import is
+    /// [`LicenseImportOutcome::TestModeLicense`] — and nothing is cached.
+    ///
+    /// Set it only in your own test builds (e.g. behind `cfg(test)` or a
+    /// cargo feature). The library never reads it from an environment
+    /// variable, file or registry value, so a customer cannot turn it on.
+    pub allow_test_mode_licenses: bool,
+}
+
+/// Options for [`verify_with_options`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VerifyOptions {
+    /// Accept a test-mode (sandbox, `LiveMode` false) license. Default
+    /// `false`: one is refused with [`LicenseError::TEST_MODE`]. Set it only
+    /// in your own test builds; a customer cannot enable it.
+    pub allow_test_mode_licenses: bool,
 }
 
 /// High-level licensing client (check / activate / deactivate / refresh).
@@ -311,7 +360,15 @@ impl LicenseClient {
                     .into(),
             ));
         }
-        Ok(LicenseClient { handle })
+        // Own the handle first, so Drop frees it if the opt-in call fails.
+        let client = LicenseClient { handle };
+        if options.allow_test_mode_licenses {
+            let r = unsafe { ffi::hlm_ffi_set_allow_test_mode(client.handle, 1) };
+            if r != 0 {
+                return Err(LicenseError::new(r, String::new()));
+            }
+        }
+        Ok(client)
     }
 
     fn guard(&mut self, err: c_int) -> Result<LicenseStatus> {
@@ -502,13 +559,38 @@ pub fn machine_name() -> Result<String> {
 /// Offline one-shot: verify a signed license string against `jwks_json` and
 /// report its status at `now` (default: the system clock). Fails with code
 /// `-3`/`-4` when the string is malformed or tampered, `-10`/`-11` when the
-/// product/machine binding does not match.
+/// product/machine binding does not match, and
+/// [`LicenseError::TEST_MODE`] (`-16`) for a test-mode (sandbox) license —
+/// see [`verify_with_options`] for the opt-in.
 pub fn verify(
     jws: &str,
     jwks_json: &str,
     expected_product_id: Option<&str>,
     expected_machine_id: Option<&str>,
     now: Option<SystemTime>,
+) -> Result<LicenseStatus> {
+    verify_with_options(
+        jws,
+        jwks_json,
+        expected_product_id,
+        expected_machine_id,
+        now,
+        VerifyOptions::default(),
+    )
+}
+
+/// [`verify`] with options. With
+/// [`VerifyOptions::allow_test_mode_licenses`] a test-mode (sandbox)
+/// license is accepted and its status returned; without it (the default) it
+/// fails with [`LicenseError::TEST_MODE`]. Opt in only in your own test
+/// builds; a customer cannot enable it.
+pub fn verify_with_options(
+    jws: &str,
+    jwks_json: &str,
+    expected_product_id: Option<&str>,
+    expected_machine_id: Option<&str>,
+    now: Option<SystemTime>,
+    options: VerifyOptions,
 ) -> Result<LicenseStatus> {
     let jws = cstring(jws)?;
     let jwks = cstring(jwks_json)?;
@@ -523,12 +605,13 @@ pub fn verify(
     };
     let mut status: c_int = 0;
     let r = unsafe {
-        ffi::hlm_ffi_verify(
+        ffi::hlm_ffi_verify_ex(
             jws.as_ptr(),
             jwks.as_ptr(),
             opt_ptr(&product),
             opt_ptr(&machine),
             unix,
+            options.allow_test_mode_licenses as c_int,
             &mut status,
         )
     };

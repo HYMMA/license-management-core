@@ -1,6 +1,6 @@
 {
   "name": "hymmalm",
-  "version": "0.1.1",
+  "version": "0.3.0",
   "description": "Node.js wrapper for license-management-core (native hymmalm library)",
   "license": "MIT",
   "main": "index.js",

@@ -67,7 +67,7 @@ def main() -> None:
         if first_valid_jws is None:
             first_valid_jws = jws
         new = {"Name": name, "Jws": jws, "Valid": True}
-        for k in ("NowUtc", "ExpectedStatus", "LicenseId"):
+        for k in ("NowUtc", "ExpectedStatus", "LicenseId", "TestMode"):
             if k in case:
                 new[k] = case[k]
         cases.append(new)

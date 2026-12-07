@@ -37,6 +37,9 @@ export declare const LicenseErrorCode: Readonly<{
   TrialQuotaExceeded: -13;
   PaidFormatRequired: -14;
   PlanLimitReached: -15;
+  /** A test-mode license (LiveMode false, from the license server's sandbox)
+   *  was refused; see LicenseClientOptions.allowTestModeLicenses. */
+  TestMode: -16;
 }>;
 export type LicenseErrorCode =
   (typeof LicenseErrorCode)[keyof typeof LicenseErrorCode];
@@ -62,6 +65,9 @@ export declare const LicenseImportOutcome: Readonly<{
   WrongProduct: 4;
   WrongComputer: 5;
   WriteFailed: 6;
+  /** A test-mode license, refused because the client was not created with
+   *  allowTestModeLicenses: true. Nothing was written. */
+  TestModeLicense: 7;
 }>;
 export type LicenseImportOutcome =
   (typeof LicenseImportOutcome)[keyof typeof LicenseImportOutcome];
@@ -107,11 +113,23 @@ export interface LicenseClientOptions {
   machineName?: string | null;
   /** Offline cache path for the signed license; omit to disable caching. */
   licensePath?: string | null;
+  /**
+   * Accept test-mode licenses (LiveMode false, issued by the license server's
+   * sandbox for a test API key). Default false: one is refused with
+   * LicenseErrorCode.TestMode and an import answers
+   * LicenseImportOutcome.TestModeLicense. Set it only in your own test
+   * builds; it is never read from an environment variable, file or registry
+   * value, so a customer cannot enable it.
+   */
+  allowTestModeLicenses?: boolean;
 }
 
 /**
  * High-level licensing client (check / activate / deactivate / refresh).
  * One instance per thread, or serialize calls yourself.
+ *
+ * Test-mode licenses are refused by default (LicenseErrorCode.TestMode);
+ * see LicenseClientOptions.allowTestModeLicenses.
  */
 export declare class LicenseClient {
   constructor(options: LicenseClientOptions);
@@ -164,6 +182,10 @@ export declare function machineName(): string;
  * Offline one-shot: verify a signed license string and report its status
  * at `nowDate` (default: the system clock). Throws LicenseError when the
  * string is tampered or malformed.
+ *
+ * A test-mode license (LiveMode false, from the license server's sandbox) is
+ * refused with LicenseErrorCode.TestMode unless `allowTestMode` is true.
+ * Pass true only in your own test builds.
  */
 export declare function verify(
   jws: string,
@@ -171,4 +193,5 @@ export declare function verify(
   expectedProductId?: string | null,
   expectedMachineId?: string | null,
   nowDate?: Date | null,
+  allowTestMode?: boolean,
 ): LicenseStatus;

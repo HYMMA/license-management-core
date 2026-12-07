@@ -47,6 +47,7 @@ type vectorCase struct {
 	NowUtc         string  `json:"NowUtc"`
 	ExpectedStatus string  `json:"ExpectedStatus"`
 	LicenseID      *string `json:"LicenseId"`
+	TestMode       bool    `json:"TestMode"` // a LiveMode-false (sandbox) license
 }
 
 type vectorFile struct {
@@ -111,23 +112,61 @@ func TestAllVectorCases(t *testing.T) {
 	for _, fname := range []string{"vectors.json", "vectors-eddsa.json"} {
 		vec := loadVectors(t, fname)
 		jwks := jwksOf(vec)
+		testModeCases := 0
+		for _, c := range vec.Cases {
+			if c.TestMode {
+				testModeCases++
+			}
+		}
+		if testModeCases == 0 {
+			t.Fatalf("%s: no TestMode case — the refusal would go untested", fname)
+		}
 		for _, c := range vec.Cases {
 			c := c
 			t.Run(fname+"/"+c.Name, func(t *testing.T) {
-				status, err := Verify(c.Jws, jwks, "", "", parseNow(t, c))
-				if c.Valid {
+				now := parseNow(t, c)
+				optIn := VerifyOptions{AllowTestModeLicenses: true}
+				status, err := Verify(c.Jws, jwks, "", "", now)
+				wantStatus := func(status Status, label string) {
+					t.Helper()
+					if c.ExpectedStatus == "" {
+						return
+					}
+					want, ok := statusByName[c.ExpectedStatus]
+					if !ok {
+						t.Fatalf("unknown ExpectedStatus %q", c.ExpectedStatus)
+					}
+					if status != want {
+						t.Fatalf("%s: status = %v, want %v", label, status, want)
+					}
+				}
+				if c.Valid && c.TestMode {
+					// Refused by default, by both entry points...
+					var lerr *Error
+					if !errors.As(err, &lerr) || lerr.Code != ErrTestMode {
+						t.Fatalf("Verify = %v, %v; want ErrTestMode", status, err)
+					}
+					_, err = VerifyWithOptions(c.Jws, jwks, "", "", now, VerifyOptions{})
+					if !errors.As(err, &lerr) || lerr.Code != ErrTestMode {
+						t.Fatalf("VerifyWithOptions(zero) = %v; want ErrTestMode", err)
+					}
+					// ...accepted with the vendor's opt-in.
+					status, err = VerifyWithOptions(c.Jws, jwks, "", "", now, optIn)
+					if err != nil {
+						t.Fatalf("opt-in verify failed: %v", err)
+					}
+					wantStatus(status, "opt-in")
+				} else if c.Valid {
 					if err != nil {
 						t.Fatalf("verify failed: %v", err)
 					}
-					if c.ExpectedStatus != "" {
-						want, ok := statusByName[c.ExpectedStatus]
-						if !ok {
-							t.Fatalf("unknown ExpectedStatus %q", c.ExpectedStatus)
-						}
-						if status != want {
-							t.Fatalf("status = %v, want %v", status, want)
-						}
+					wantStatus(status, "Verify")
+					// The opt-in changes nothing for a live license.
+					status, err = VerifyWithOptions(c.Jws, jwks, "", "", now, optIn)
+					if err != nil {
+						t.Fatalf("opt-in verify failed: %v", err)
 					}
+					wantStatus(status, "opt-in")
 				} else {
 					if err == nil {
 						t.Fatalf("verify accepted a tampered token (status %v)", status)
@@ -298,9 +337,8 @@ func vectorJwsByName(t *testing.T) (map[string]string, string) {
 	return cases, "[" + string(vec.RsaJwk) + "]"
 }
 
-func newFlowClient(t *testing.T, jwks, baseURL, licPath string) *Client {
-	t.Helper()
-	c, err := New(Options{
+func flowOptions(jwks, baseURL, licPath string) Options {
+	return Options{
 		BaseURL:      baseURL,
 		ProductID:    product,
 		ClientAPIKey: "PUB_test",
@@ -309,7 +347,17 @@ func newFlowClient(t *testing.T, jwks, baseURL, licPath string) *Client {
 		MachineID:    machine,
 		MachineName:  "SHOP-FLOOR-01",
 		LicensePath:  licPath,
-	})
+	}
+}
+
+func newFlowClient(t *testing.T, jwks, baseURL, licPath string) *Client {
+	t.Helper()
+	return newClientWith(t, flowOptions(jwks, baseURL, licPath))
+}
+
+func newClientWith(t *testing.T, opts Options) *Client {
+	t.Helper()
+	c, err := New(opts)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -343,6 +391,9 @@ func TestFlowTrialActivateCacheDeactivate(t *testing.T) {
 	}
 	if _, ok := c.TrialEnd(); !ok {
 		t.Fatal("TrialEnd missing on a trial license")
+	}
+	if !c.LiveMode() {
+		t.Fatal("LiveMode = false on rs256-trial-valid, want true (a live trial)")
 	}
 
 	// 2) Activate a purchased receipt code.
@@ -457,6 +508,110 @@ func TestOfflineWithoutCacheReportsNetworkFailure(t *testing.T) {
 }
 
 // ------------------------------------------------------------------ //
+// test-mode (LiveMode false) licenses: refused unless the vendor opts in //
+// ------------------------------------------------------------------ //
+
+func wantErrCode(t *testing.T, err error, want int) *Error {
+	t.Helper()
+	var lerr *Error
+	if !errors.As(err, &lerr) {
+		t.Fatalf("error is %T (%v), want *hymmalm.Error", err, err)
+	}
+	if lerr.Code != want {
+		t.Fatalf("code = %d (%v), want %d", lerr.Code, lerr, want)
+	}
+	return lerr
+}
+
+// The client holds a working live license (cached paid file); the server
+// hands out a test-mode one. Refused, and nothing changes: the license
+// held, its status, and the cache file bytes.
+func TestFlowTestModeRefusedKeepsHeldLicense(t *testing.T) {
+	cases, jwks := vectorJwsByName(t)
+	st, base := startMock(t, cases)
+	licPath := filepath.Join(t.TempDir(), "held.lic")
+	paid := cases["rs256-paid-valid"]
+	if err := os.WriteFile(licPath, []byte(paid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st.mu.Lock()
+	st.licenseCase = "rs256-paid-valid"
+	st.mu.Unlock()
+
+	c := newFlowClient(t, jwks, base, licPath)
+	if status, err := c.Check(); err != nil || status != StatusValid {
+		t.Fatalf("baseline Check = %v, %v; want Valid", status, err)
+	}
+	heldID, heldEmail := c.LicenseID(), c.BuyerEmail()
+	if !c.LiveMode() {
+		t.Fatal("baseline license is not live")
+	}
+
+	st.mu.Lock()
+	st.licenseCase = "rs256-trial-testmode"
+	st.mu.Unlock()
+	status, err := c.Refresh()
+	lerr := wantErrCode(t, err, ErrTestMode)
+	if !strings.Contains(lerr.Detail, "test-mode license") {
+		t.Fatalf("detail %q does not say why", lerr.Detail)
+	}
+	if status != StatusValid || c.Status() != StatusValid {
+		t.Fatalf("status after refusal = %v / %v, want Valid (held)", status, c.Status())
+	}
+	if c.LicenseID() != heldID || c.BuyerEmail() != heldEmail || !c.LiveMode() {
+		t.Fatal("the held live license changed")
+	}
+	if readCache(t, licPath) != paid {
+		t.Fatal("cache file was replaced by the test-mode license")
+	}
+}
+
+// First run (no cache): Check itself is refused and caches nothing.
+func TestFlowTestModeFirstRunRefused(t *testing.T) {
+	cases, jwks := vectorJwsByName(t)
+	st, base := startMock(t, cases)
+	st.mu.Lock()
+	st.licenseCase = "rs256-trial-testmode"
+	st.mu.Unlock()
+	licPath := filepath.Join(t.TempDir(), "first.lic")
+
+	c := newFlowClient(t, jwks, base, licPath)
+	status, err := c.Check()
+	wantErrCode(t, err, ErrTestMode)
+	if status != StatusUnknown {
+		t.Fatalf("status = %v, want Unknown (nothing adopted)", status)
+	}
+	if _, statErr := os.Stat(licPath); !os.IsNotExist(statErr) {
+		t.Fatalf("a refused test-mode license was cached (stat: %v)", statErr)
+	}
+}
+
+// With the vendor's opt-in (its own test builds) the same license is
+// accepted and cached, and it reports live mode false.
+func TestFlowTestModeOptIn(t *testing.T) {
+	cases, jwks := vectorJwsByName(t)
+	st, base := startMock(t, cases)
+	st.mu.Lock()
+	st.licenseCase = "rs256-trial-testmode"
+	st.mu.Unlock()
+	licPath := filepath.Join(t.TempDir(), "optin.lic")
+
+	opts := flowOptions(jwks, base, licPath)
+	opts.AllowTestModeLicenses = true
+	c := newClientWith(t, opts)
+	status, err := c.Check()
+	if err != nil || status != StatusValidTrial {
+		t.Fatalf("opt-in Check = %v, %v; want ValidTrial", status, err)
+	}
+	if c.LiveMode() {
+		t.Fatal("LiveMode = true on a test-mode license")
+	}
+	if readCache(t, licPath) != cases["rs256-trial-testmode"] {
+		t.Fatal("opt-in did not cache the test-mode license")
+	}
+}
+
+// ------------------------------------------------------------------ //
 // license file installed by hand (mirror test_flow.py ImportTests)    //
 // ------------------------------------------------------------------ //
 
@@ -539,5 +694,59 @@ func TestImportRefusalsLeaveCacheUntouched(t *testing.T) {
 
 	if ImportSignatureInvalid.String() != "SignatureInvalid" || NetworkNameResolution.String() != "NameResolution" {
 		t.Fatal("outcome / failure names differ from the .NET SDK's")
+	}
+}
+
+func TestImportTestModeRefusedByDefault(t *testing.T) {
+	cases, jwks, cache := importFixture(t)
+	before, err := os.ReadFile(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(filepath.Dir(cache), "sandbox.lic")
+	if err := os.WriteFile(src, []byte(cases["rs256-trial-testmode"]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := newFlowClient(t, jwks, deadURL, cache)
+
+	for name, imp := range map[string]func() (ImportResult, error){
+		"document": func() (ImportResult, error) { return c.ImportLicense(cases["rs256-trial-testmode"]) },
+		"file":     func() (ImportResult, error) { return c.ImportLicenseFile(src) },
+	} {
+		r, err := imp()
+		if err != nil || r.Outcome != ImportTestModeLicense || r.Succeeded() || r.InstalledPath != "" {
+			t.Fatalf("%s: import = %+v, %v; want TestModeLicense", name, r, err)
+		}
+		if !strings.Contains(r.Message, "This is a test-mode license") {
+			t.Fatalf("%s: message %q does not say why", name, r.Message)
+		}
+		after, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(before) {
+			t.Fatalf("%s: cache file is not byte-identical", name)
+		}
+	}
+	if ImportTestModeLicense.String() != "TestModeLicense" {
+		t.Fatalf("outcome name = %q, want TestModeLicense", ImportTestModeLicense.String())
+	}
+}
+
+func TestImportTestModeInstallsWithOptIn(t *testing.T) {
+	cases, jwks, cache := importFixture(t)
+	opts := flowOptions(jwks, deadURL, cache)
+	opts.AllowTestModeLicenses = true
+	c := newClientWith(t, opts)
+
+	r, err := c.ImportLicense(cases["rs256-trial-testmode"])
+	if err != nil || !r.Succeeded() || r.InstalledPath != cache {
+		t.Fatalf("opt-in import = %+v, %v; want Installed", r, err)
+	}
+	if c.LicenseID() != "LIC_01KWVTRYMCAGWHTCVBYFGNJDA0" || c.LiveMode() {
+		t.Fatalf("adopted %q live=%v, want the test-mode license", c.LicenseID(), c.LiveMode())
+	}
+	if readCache(t, cache) != cases["rs256-trial-testmode"] {
+		t.Fatal("cache not replaced by the opted-in test-mode license")
 	}
 }

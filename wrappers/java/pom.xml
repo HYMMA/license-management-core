@@ -19,7 +19,7 @@
 
     <groupId>net.hymma</groupId>
     <artifactId>hymmalm</artifactId>
-    <version>0.1.2</version>
+    <version>0.3.0</version>
     <packaging>jar</packaging>
 
     <name>hymmalm</name>

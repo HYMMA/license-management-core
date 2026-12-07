@@ -69,6 +69,10 @@ const LicenseErrorCode = Object.freeze({
   TrialQuotaExceeded: -13,
   PaidFormatRequired: -14,
   PlanLimitReached: -15,
+  /* A test-mode license (LiveMode false, from the license server's sandbox)
+   * was refused. Refused by default; your own test builds opt in with the
+   * `allowTestModeLicenses` client option (or verify's `allowTestMode`). */
+  TestMode: -16,
 });
 
 /** Why the license server could not be reached (native hlm_net_failure;
@@ -93,6 +97,9 @@ const LicenseImportOutcome = Object.freeze({
   WrongProduct: 4,
   WrongComputer: 5,
   WriteFailed: 6,
+  /* A test-mode license, refused because the client was not created with
+   * `allowTestModeLicenses: true`. Nothing was written. */
+  TestModeLicense: 7,
 });
 
 /* ---------------------------------------------------------------------- */
@@ -147,6 +154,8 @@ function native() {
       ' const char *machine_id, const char *machine_name,' +
       ' const char *license_path)'),
     destroy: lib.func('void hlm_ffi_destroy(hlm_ffi_client *c)'),
+    setAllowTestMode: lib.func(
+      'int hlm_ffi_set_allow_test_mode(hlm_ffi_client *c, int allow)'),
     check: lib.func('int hlm_ffi_check(hlm_ffi_client *c)'),
     activate: lib.func(
       'int hlm_ffi_activate(hlm_ffi_client *c, const char *receipt_code)'),
@@ -182,6 +191,10 @@ function native() {
       'int hlm_ffi_verify(const char *jws, const char *jwks_json,' +
       ' const char *expected_product_id, const char *expected_machine_id,' +
       ' int64 now, _Out_ int *status_out)'),
+    verifyEx: lib.func(
+      'int hlm_ffi_verify_ex(const char *jws, const char *jwks_json,' +
+      ' const char *expected_product_id, const char *expected_machine_id,' +
+      ' int64 now, int allow_test_mode, _Out_ int *status_out)'),
   };
   return _native;
 }
@@ -246,13 +259,19 @@ function machineName() {
  * Offline one-shot: verify a signed license string and report its status
  * at `nowDate` (default: the system clock). Throws LicenseError when the
  * string is tampered or malformed.
+ *
+ * A test-mode license (LiveMode false, from the license server's sandbox) is
+ * refused with LicenseErrorCode.TestMode unless `allowTestMode` is true.
+ * Pass true only in your own test builds.
  */
 function verify(jws, jwksJson, expectedProductId = null,
-                expectedMachineId = null, nowDate = null) {
+                expectedMachineId = null, nowDate = null,
+                allowTestMode = false) {
   const now = nowDate ? Math.floor(nowDate.getTime() / 1000) : 0;
   const out = [0];
-  const r = native().verify(jws, jwksJson, expectedProductId,
-                            expectedMachineId, now, out);
+  const r = native().verifyEx(jws, jwksJson, expectedProductId,
+                              expectedMachineId, now,
+                              allowTestMode === true ? 1 : 0, out);
   if (r !== 0) throw new LicenseError(r);
   return out[0];
 }
@@ -266,12 +285,20 @@ function verify(jws, jwksJson, expectedProductId = null,
  *
  * One instance per thread, or serialize calls yourself — same rule as the
  * native handle it wraps.
+ *
+ * Test-mode licenses (LiveMode false, issued by the license server's sandbox
+ * for a test API key) are refused by default: check/activate/deactivate/
+ * refresh throw LicenseError with LicenseErrorCode.TestMode, an import
+ * answers LicenseImportOutcome.TestModeLicense, and nothing is cached. Pass
+ * `allowTestModeLicenses: true` only in your own test builds; it is never
+ * read from an environment variable, file or registry value, so a customer
+ * cannot enable it.
  */
 class LicenseClient {
   /**
    * @param {object} options
    *   {baseUrl, productId, clientApiKey, jwksJson, format, validDays,
-   *    machineId, machineName, licensePath}
+   *    machineId, machineName, licensePath, allowTestModeLicenses}
    */
   constructor(options) {
     if (!options || typeof options !== 'object') {
@@ -287,6 +314,7 @@ class LicenseClient {
       machineId = null,
       machineName = null,
       licensePath = null,
+      allowTestModeLicenses = false,
     } = options;
 
     this._h = native().create(baseUrl, productId, clientApiKey, jwksJson,
@@ -296,6 +324,13 @@ class LicenseClient {
       throw new Error(
         'hlm_ffi_create rejected the options (missing product/key/JWKS, ' +
         'or no machine fingerprint available on this platform)');
+    }
+    if (allowTestModeLicenses === true) {
+      const r = native().setAllowTestMode(this._h, 1);
+      if (r !== 0) {
+        this.close();
+        throw new LicenseError(r);
+      }
     }
   }
 

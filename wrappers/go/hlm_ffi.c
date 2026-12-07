@@ -232,6 +232,12 @@ HLM_API int hlm_ffi_refresh(hlm_ffi_client *c)
     return hlm_client_refresh(&c->client);
 }
 
+HLM_API int hlm_ffi_set_allow_test_mode(hlm_ffi_client *c, int allow)
+{
+    if (c == NULL) return HLM_E_ARG;
+    return hlm_client_set_allow_test_mode(&c->client, allow);
+}
+
 HLM_API int hlm_ffi_status(hlm_ffi_client *c)
 {
     if (c == NULL || !c->client.has_license) return HLM_STATUS_UNKNOWN;
@@ -409,6 +415,18 @@ HLM_API int hlm_ffi_verify(const char *jws,
                            int64_t now,
                            int *status_out)
 {
+    return hlm_ffi_verify_ex(jws, jwks_json, expected_product_id,
+                             expected_machine_id, now, 0, status_out);
+}
+
+HLM_API int hlm_ffi_verify_ex(const char *jws,
+                              const char *jwks_json,
+                              const char *expected_product_id,
+                              const char *expected_machine_id,
+                              int64_t now,
+                              int allow_test_mode,
+                              int *status_out)
+{
     hlm_public_key keys[FFI_MAX_KEYS];
     uint8_t keybuf[FFI_KEYBUF];
     size_t key_count = 0;
@@ -429,9 +447,11 @@ HLM_API int hlm_ffi_verify(const char *jws,
         now = clock.now(clock.user);
     }
 
-    r = hlm_license_check(jws, strlen(jws), keys, key_count, &crypto,
-                          expected_product_id, expected_machine_id, now,
-                          &lic, &status);
+    r = hlm_license_check_opts(jws, strlen(jws), keys, key_count, &crypto,
+                               expected_product_id, expected_machine_id, NULL,
+                               now,
+                               allow_test_mode ? HLM_CHECK_ALLOW_TEST_MODE : 0u,
+                               &lic, &status);
     if (r != HLM_OK) return r;
     *status_out = (int)status;
     return HLM_OK;

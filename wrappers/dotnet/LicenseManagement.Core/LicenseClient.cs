@@ -49,6 +49,19 @@ namespace LicenseManagement.Core
 
         /// <summary>Offline cache path for the signed license; null disables caching.</summary>
         public string? LicensePath { get; set; }
+
+        /// <summary>
+        /// Accept test-mode licenses (LiveMode false: issued by the license server's
+        /// sandbox for a test API key). Default <c>false</c>: a test-mode license is
+        /// refused — <see cref="LicenseClient.Check"/>, <see cref="LicenseClient.Activate"/>,
+        /// <see cref="LicenseClient.Deactivate"/> and <see cref="LicenseClient.Refresh"/> throw
+        /// <see cref="LicenseException"/> with <see cref="LicenseError.TestMode"/>, an import
+        /// returns <see cref="LicenseImportOutcome.TestModeLicense"/>, nothing is cached and a
+        /// working license stays. Set this only in your own test builds, in code. A
+        /// customer cannot enable it: it is never read from an environment variable, file
+        /// or registry.
+        /// </summary>
+        public bool AllowTestModeLicenses { get; set; }
     }
 
     /// <summary>Classified reasons the core or the server can refuse an operation.</summary>
@@ -73,6 +86,10 @@ namespace LicenseManagement.Core
         PaidFormatRequired = -14,
         /// <summary>The vendor's plan cap (ALU / sandbox limit) was reached.</summary>
         PlanLimitReached = -15,
+        /// <summary>A test-mode license (from the license server's sandbox), refused unless
+        /// the vendor's code opted in (<see cref="LicenseClientOptions.AllowTestModeLicenses"/>,
+        /// or <c>allowTestMode</c> on <see cref="LicenseClient.Verify"/>).</summary>
+        TestMode = -16,
     }
 
     /// <summary>Why the license server could not be reached (native hlm_net_failure);
@@ -113,6 +130,9 @@ namespace LicenseManagement.Core
         WrongComputer = 5,
         /// <summary>The file could not be written to the license path.</summary>
         WriteFailed = 6,
+        /// <summary>A test-mode license, refused and not written (see
+        /// <see cref="LicenseClientOptions.AllowTestModeLicenses"/>).</summary>
+        TestModeLicense = 7,
     }
 
     /// <summary>What happened to an imported license file, with a message written for the end user.</summary>
@@ -191,6 +211,16 @@ namespace LicenseManagement.Core
                 throw new ArgumentException(
                     "hlm_ffi_create rejected the options (missing product/key/JWKS, " +
                     "or no hardware fingerprint available on this platform).");
+
+            if (options.AllowTestModeLicenses)
+            {
+                var r = NativeMethods.hlm_ffi_set_allow_test_mode(_handle, 1);
+                if (r != 0)
+                {
+                    Dispose();
+                    throw new LicenseException(r);
+                }
+            }
         }
 
         /// <summary>Silent check; on a fresh machine this also bootstraps the trial.</summary>
@@ -280,16 +310,28 @@ namespace LicenseManagement.Core
             return Ascii(buf);
         }
 
+        /// <summary>The pre-test-mode signature, kept so assemblies compiled against it still
+        /// bind; refuses a test-mode license. Source callers resolve to the overload below.</summary>
+        [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+        public static LicenseStatus Verify(string jws, string jwksJson,
+            string? expectedProductId, string? expectedMachineId, DateTime? nowUtc) =>
+            Verify(jws, jwksJson, expectedProductId, expectedMachineId, nowUtc, allowTestMode: false);
+
         /// <summary>Offline verification of a signed license string (no client needed).</summary>
+        /// <param name="allowTestMode">Accept a test-mode license (LiveMode false, from the
+        /// license server's sandbox). Default <c>false</c>: one is refused with
+        /// <see cref="LicenseError.TestMode"/>. Set it only in your own test builds, in code;
+        /// a customer cannot enable it.</param>
         public static LicenseStatus Verify(string jws, string jwksJson,
             string? expectedProductId = null, string? expectedMachineId = null,
-            DateTime? nowUtc = null)
+            DateTime? nowUtc = null, bool allowTestMode = false)
         {
             long now = nowUtc.HasValue
                 ? (long)(nowUtc.Value - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds
                 : 0;
-            var r = NativeMethods.hlm_ffi_verify(jws, jwksJson, expectedProductId,
-                                                 expectedMachineId, now, out var status);
+            var r = NativeMethods.hlm_ffi_verify_ex(jws, jwksJson, expectedProductId,
+                                                    expectedMachineId, now,
+                                                    allowTestMode ? 1 : 0, out var status);
             if (r != 0) throw new LicenseException(r);
             return (LicenseStatus)status;
         }

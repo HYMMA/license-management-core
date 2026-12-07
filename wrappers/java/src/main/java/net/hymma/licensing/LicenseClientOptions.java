@@ -13,6 +13,13 @@ package net.hymma.licensing;
  * @param machineId    override the hardware fingerprint (tests, containers); null derives it
  * @param machineName  this computer's name as sent to the server; null derives it
  * @param licensePath  offline cache path for the signed license; null disables caching
+ * @param allowTestModeLicenses accept test-mode licenses (LiveMode false, issued by
+ *                     the license server's sandbox for a test API key). Default
+ *                     false: one is refused with {@link LicenseException#TEST_MODE}
+ *                     and an import answers {@link LicenseImportOutcome#TEST_MODE_LICENSE}.
+ *                     Set it only in your own test builds. It exists only in code
+ *                     (no environment variable, file or registry value), so a
+ *                     customer cannot turn it on.
  */
 public record LicenseClientOptions(
         String baseUrl,
@@ -23,12 +30,22 @@ public record LicenseClientOptions(
         int validDays,
         String machineId,
         String machineName,
-        String licensePath) {
+        String licensePath,
+        boolean allowTestModeLicenses) {
 
     public LicenseClientOptions {
         if (format == null) {
             format = SignedFormat.RS256;
         }
+    }
+
+    /** The options before test-mode licenses existed: they are refused. */
+    public LicenseClientOptions(String baseUrl, String productId,
+            String clientApiKey, String jwksJson, SignedFormat format,
+            int validDays, String machineId, String machineName,
+            String licensePath) {
+        this(baseUrl, productId, clientApiKey, jwksJson, format, validDays,
+                machineId, machineName, licensePath, false);
     }
 
     public static Builder builder() {
@@ -45,6 +62,7 @@ public record LicenseClientOptions(
         private String machineId;
         private String machineName;
         private String licensePath;
+        private boolean allowTestModeLicenses;
 
         public Builder baseUrl(String v) {
             this.baseUrl = v;
@@ -91,10 +109,20 @@ public record LicenseClientOptions(
             return this;
         }
 
+        /**
+         * Accept test-mode licenses (LiveMode false, from the license server's
+         * sandbox). Default false: they are refused. Call this only in your own
+         * test builds; a customer cannot enable it.
+         */
+        public Builder allowTestModeLicenses(boolean v) {
+            this.allowTestModeLicenses = v;
+            return this;
+        }
+
         public LicenseClientOptions build() {
             return new LicenseClientOptions(baseUrl, productId, clientApiKey,
                     jwksJson, format, validDays, machineId, machineName,
-                    licensePath);
+                    licensePath, allowTestModeLicenses);
         }
     }
 }

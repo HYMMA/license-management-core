@@ -30,6 +30,32 @@ import hymmalm
 status = hymmalm.verify(jws_string, jwks_json)
 ```
 
+## Test-mode licences
+
+A licence issued by the license server's sandbox (a test API key;
+`LiveMode` false in the licence) is **refused by default**: `check()`,
+`activate()`, `deactivate()` and `refresh()` raise `LicenseError` with
+`code == LicenseErrorCode.TEST_MODE`, `import_license()` returns
+`LicenseImportOutcome.TEST_MODE_LICENSE` and writes nothing, and
+`hymmalm.verify()` raises `LicenseErrorCode.TEST_MODE`. A working licence is
+never replaced by a refused one.
+
+To accept test-mode licences, opt in **in your own test builds only**:
+
+```python
+client = LicenseClient(..., allow_test_mode_licenses=True)   # default False
+status = hymmalm.verify(jws_string, jwks_json, allow_test_mode=True)
+```
+
+The switch exists only in your code: it is never read from an environment
+variable, file or registry, so a customer cannot enable it.
+Never bind it to a settings file, a command-line flag or anything else a
+customer can edit: that would hand them the switch. Use a compile-time
+constant or a separate test build.
+
+**After upgrading:** test flows that use a test API key now need this
+opt-in, or they fail with `LicenseErrorCode.TEST_MODE`.
+
 ## Installing
 
 ```bash

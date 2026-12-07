@@ -47,7 +47,20 @@ test('all vector cases', () => {
     const jwks = jwksOf(vec);
     for (const c of vec.Cases) {
       const label = `${fname}: ${c.Name}`;
-      if (c.Valid) {
+      if (c.Valid && c.TestMode === true) {
+        // a test-mode (sandbox) license: refused by default...
+        for (const args of [[], [false]]) {
+          assert.throws(
+            () => hymmalm.verify(c.Jws, jwks, null, null, parseNow(c), ...args),
+            (err) => err instanceof LicenseError &&
+                     err.code === LicenseErrorCode.TestMode,
+            `${label}: refused by default`);
+        }
+        // ...accepted with the vendor's opt-in
+        assert.strictEqual(
+          hymmalm.verify(c.Jws, jwks, null, null, parseNow(c), true),
+          STATUS_BY_NAME[c.ExpectedStatus], `${label}: allowTestMode`);
+      } else if (c.Valid) {
         const status = hymmalm.verify(c.Jws, jwks, null, null, parseNow(c));
         if ('ExpectedStatus' in c) {
           assert.strictEqual(status, STATUS_BY_NAME[c.ExpectedStatus], label);
@@ -62,6 +75,14 @@ test('all vector cases', () => {
           label);
       }
     }
+  }
+});
+
+test('every vector file has a test-mode case', () => {
+  // guards 'all vector cases' against silently testing no test-mode case
+  for (const fname of VECTOR_FILES) {
+    const n = load(fname).Cases.filter((c) => c.Valid && c.TestMode === true).length;
+    assert.ok(n > 0, `${fname}: test-mode cases ${n}`);
   }
 });
 
@@ -96,4 +117,6 @@ test('machine identity', () => {
 test('error names', () => {
   const err = new LicenseError(LicenseErrorCode.SignatureInvalid);
   assert.ok(String(err.message).includes('signature'), err.message);
+  assert.strictEqual(new LicenseError(LicenseErrorCode.TestMode).message,
+                     'test-mode license refused');
 });

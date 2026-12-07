@@ -18,7 +18,14 @@ public enum LicenseImportOutcome {
     /** The file is for a different computer. */
     WRONG_COMPUTER(5),
     /** The file could not be written to the license path. */
-    WRITE_FAILED(6);
+    WRITE_FAILED(6),
+    /**
+     * A test-mode license (from the license server's sandbox), refused because
+     * the client was not created with
+     * {@link LicenseClientOptions.Builder#allowTestModeLicenses(boolean)}.
+     * Nothing was written.
+     */
+    TEST_MODE_LICENSE(7);
 
     private final int code;
 

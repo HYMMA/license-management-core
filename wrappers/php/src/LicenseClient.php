@@ -37,6 +37,14 @@ require_once __DIR__ . '/LicenseException.php';
  *     if ($status === LicenseStatus::InvalidTrial) {
  *         $client->activate($userEnteredReceiptCode);
  *     }
+ *
+ * Test-mode licenses (LiveMode false, issued by the license server's sandbox
+ * for a test API key) are refused by default: check/activate/deactivate/
+ * refresh throw LicenseException with code LicenseException::TEST_MODE, an
+ * import answers LicenseImportOutcome::TestModeLicense, and nothing is cached.
+ * Pass allowTestModeLicenses: true only in your own test builds; it is never
+ * read from an environment variable, file or registry value, so a customer
+ * cannot enable it.
  */
 class LicenseClient
 {
@@ -46,6 +54,10 @@ class LicenseClient
      * @param array|string|null $baseUrl Either the base URL string (or null
      *        for the production server), or an options array with the same
      *        keys as the named parameters below.
+     * @param bool $allowTestModeLicenses Accept test-mode licenses (LiveMode
+     *        false, from the license server's sandbox). Default false: one is
+     *        refused with LicenseException::TEST_MODE. Set it only in your own
+     *        test builds; a customer cannot enable it.
      */
     public function __construct(
         array|string|null $baseUrl = null,
@@ -57,6 +69,7 @@ class LicenseClient
         ?string $machineId = null,
         ?string $machineName = null,
         ?string $licensePath = null,
+        bool $allowTestModeLicenses = false,
     ) {
         if (is_array($baseUrl)) {
             $o = $baseUrl;
@@ -69,6 +82,8 @@ class LicenseClient
             $machineId = $o['machineId'] ?? $machineId;
             $machineName = $o['machineName'] ?? $machineName;
             $licensePath = $o['licensePath'] ?? $licensePath;
+            $allowTestModeLicenses =
+                ($o['allowTestModeLicenses'] ?? $allowTestModeLicenses) === true;
         }
         if ($format instanceof SignedFormat) {
             $format = $format->value;
@@ -92,6 +107,14 @@ class LicenseClient
             );
         }
         $this->handle = $handle;
+
+        if ($allowTestModeLicenses) {
+            $r = Native::get()->hlm_ffi_set_allow_test_mode($handle, 1);
+            if ($r !== 0) {
+                $this->close();
+                throw new LicenseException($r);
+            }
+        }
     }
 
     // -- lifecycle ------------------------------------------------------ //
@@ -313,6 +336,10 @@ class LicenseClient
      * Offline one-shot: verify a signed license string and report its status
      * at $now (default: the system clock). Throws LicenseException when the
      * string is tampered or malformed.
+     *
+     * A test-mode license (LiveMode false, from the license server's sandbox)
+     * is refused with LicenseException::TEST_MODE unless $allowTestMode is
+     * true. Pass true only in your own test builds.
      */
     public static function verify(
         string $jws,
@@ -320,15 +347,17 @@ class LicenseClient
         ?string $productId = null,
         ?string $machineId = null,
         ?\DateTimeInterface $now = null,
+        bool $allowTestMode = false,
     ): LicenseStatus {
         $ffi = Native::get();
         $statusOut = $ffi->new('int');
-        $r = $ffi->hlm_ffi_verify(
+        $r = $ffi->hlm_ffi_verify_ex(
             $jws,
             $jwksJson,
             $productId,
             $machineId,
             $now?->getTimestamp() ?? 0,
+            $allowTestMode ? 1 : 0,
             \FFI::addr($statusOut)
         );
         if ($r !== 0) {

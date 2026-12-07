@@ -116,6 +116,19 @@ namespace LicenseManagement.Core
             long now,
             out int status);
 
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int hlm_ffi_verify_ex(
+            [MarshalAs(LPUTF8Str)] string jws,
+            [MarshalAs(LPUTF8Str)] string jwksJson,
+            [MarshalAs(LPUTF8Str)] string? expectedProductId,
+            [MarshalAs(LPUTF8Str)] string? expectedMachineId,
+            long now,
+            int allowTestMode,
+            out int status);
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int hlm_ffi_set_allow_test_mode(IntPtr client, int allow);
+
         // The C ABI is UTF-8; PtrToStringAnsi would mojibake every non-ASCII
         // product name / buyer email / error detail. (netstandard2.0 has no
         // Marshal.PtrToStringUTF8, so read the bytes manually.)

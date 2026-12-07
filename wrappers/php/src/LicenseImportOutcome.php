@@ -24,4 +24,10 @@ enum LicenseImportOutcome: int
     case WrongComputer = 5;
     /** The file could not be written to the license path. */
     case WriteFailed = 6;
+    /**
+     * A test-mode license (from the license server's sandbox), refused because
+     * the client was not created with allowTestModeLicenses: true. Nothing was
+     * written.
+     */
+    case TestModeLicense = 7;
 }

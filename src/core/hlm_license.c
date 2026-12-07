@@ -210,14 +210,14 @@ static int ascii_ieq(const char *a, const char *b)
     return *a == *b;
 }
 
-int hlm_license_check_machine(const char *jws, size_t jws_len,
-                              const hlm_public_key *keys, size_t key_count,
-                              const hlm_crypto *crypto,
-                              const char *expected_product_id,
-                              const char *machine_id,
-                              const char *machine_id_legacy,
-                              int64_t now,
-                              hlm_license *lic, hlm_status *status_out)
+int hlm_license_check_opts(const char *jws, size_t jws_len,
+                           const hlm_public_key *keys, size_t key_count,
+                           const hlm_crypto *crypto,
+                           const char *expected_product_id,
+                           const char *machine_id,
+                           const char *machine_id_legacy,
+                           int64_t now, unsigned flags,
+                           hlm_license *lic, hlm_status *status_out)
 {
     uint8_t workbuf[HLM_CLIENT_BUF];
     const char *payload;
@@ -242,8 +242,29 @@ int hlm_license_check_machine(const char *jws, size_t jws_len,
           ascii_ieq(lic->computer.machine_id, machine_id_legacy)))
         return HLM_E_COMPUTER_MISMATCH;
 
+    /* A test-mode license (the server's sandbox: LiveMode false; a missing
+     * claim parses as live) is refused unless the vendor's code opted in.
+     * Checked after the signature and the bindings, so the refusal speaks
+     * only of a genuine file for this product and computer. */
+    if (!lic->live_mode && (flags & HLM_CHECK_ALLOW_TEST_MODE) == 0)
+        return HLM_E_TEST_MODE;
+
     if (status_out) *status_out = hlm_license_status(lic, now);
     return HLM_OK;
+}
+
+int hlm_license_check_machine(const char *jws, size_t jws_len,
+                              const hlm_public_key *keys, size_t key_count,
+                              const hlm_crypto *crypto,
+                              const char *expected_product_id,
+                              const char *machine_id,
+                              const char *machine_id_legacy,
+                              int64_t now,
+                              hlm_license *lic, hlm_status *status_out)
+{
+    return hlm_license_check_opts(jws, jws_len, keys, key_count, crypto,
+                                  expected_product_id, machine_id,
+                                  machine_id_legacy, now, 0, lic, status_out);
 }
 
 int hlm_license_check(const char *jws, size_t jws_len,
@@ -273,6 +294,7 @@ const char *hlm_import_result_str(int result)
     case HLM_IMPORT_WRONG_PRODUCT: return "WrongProduct";
     case HLM_IMPORT_WRONG_COMPUTER: return "WrongComputer";
     case HLM_IMPORT_WRITE_FAILED: return "WriteFailed";
+    case HLM_IMPORT_TEST_MODE: return "TestModeLicense";
     default: return hlm_err_str(result);
     }
 }
@@ -323,6 +345,9 @@ int hlm_import_message(int result, const hlm_license *lic,
         else
             n = snprintf(out, cap, "The license file couldn't be saved.");
         break;
+    case HLM_IMPORT_TEST_MODE:
+        n = snprintf(out, cap, "%s", HLM_TEST_MODE_MESSAGE);
+        break;
     default:
         n = snprintf(out, cap, "%s", hlm_err_str(result));
         break;
@@ -372,6 +397,21 @@ int hlm_license_import(const char *document, size_t len,
                        const hlm_storage *storage,
                        hlm_license *lic_out)
 {
+    return hlm_license_import_ex(document, len, keys, key_count, crypto,
+                                 product_id, machine_id, machine_id_legacy,
+                                 storage, 0, lic_out);
+}
+
+int hlm_license_import_ex(const char *document, size_t len,
+                          const hlm_public_key *keys, size_t key_count,
+                          const hlm_crypto *crypto,
+                          const char *product_id,
+                          const char *machine_id,
+                          const char *machine_id_legacy,
+                          const hlm_storage *storage,
+                          unsigned flags,
+                          hlm_license *lic_out)
+{
     hlm_license local;
     hlm_license *lic = lic_out != NULL ? lic_out : &local;
     int r;
@@ -399,12 +439,14 @@ int hlm_license_import(const char *document, size_t len,
     if (keys == NULL || key_count == 0) return HLM_IMPORT_NO_PUBLIC_KEY;
 
     /* the SAME verification the offline launch runs on the cache */
-    r = hlm_license_check_machine(document, len, keys, key_count, crypto,
-                                  product_id, machine_id, machine_id_legacy,
-                                  0, lic, NULL);
+    r = hlm_license_check_opts(document, len, keys, key_count, crypto,
+                               product_id, machine_id, machine_id_legacy,
+                               0, flags, lic, NULL);
     switch (r) {
     case HLM_OK:
         break;
+    case HLM_E_TEST_MODE: /* nothing written: a working file stays */
+        return HLM_IMPORT_TEST_MODE;
     case HLM_E_SIGNATURE:
     case HLM_E_UNSUPPORTED_ALG: /* no key of this alg: not this vendor's */
         return HLM_IMPORT_SIGNATURE_INVALID;

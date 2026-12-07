@@ -51,6 +51,38 @@ expectedMachineID, now)` (pass the zero `time.Time` for the system clock).
 One `*Client` per goroutine, or serialize calls yourself — same rule as the
 native handle it wraps.
 
+## Test-mode licences
+
+A licence issued by the license server's sandbox (signed for a **test** API
+key; `LiveMode` false in its payload) is **refused by default**: `Check`,
+`Activate`, `Deactivate` and `Refresh` fail with a `*hymmalm.Error` whose
+`Code` is `hymmalm.ErrTestMode` (`-16`, "test-mode license refused"), an
+import answers `hymmalm.ImportTestModeLicense` and writes nothing, and
+`hymmalm.Verify` fails with `ErrTestMode`. The licence the client already
+holds and its cache file stay as they were. A licence with no `LiveMode`
+claim is live.
+
+Your own test builds opt in, in code:
+
+```go
+opts.AllowTestModeLicenses = true // default false; e.g. behind a build tag
+client, err := hymmalm.New(opts)
+
+status, err := hymmalm.VerifyWithOptions(jws, jwks, "", "", time.Time{},
+    hymmalm.VerifyOptions{AllowTestModeLicenses: true})
+```
+
+Set it only in builds you run yourself. There is no environment variable,
+file or registry value for it, so a customer cannot turn it on in the build
+you ship. Never bind it to a settings file, a command-line flag or anything else a
+customer can edit: that would hand them the switch. Use a compile-time
+constant or a separate test build.
+
+**After upgrading:** a test flow that uses a test API key (a sandbox licence)
+now gets `ErrTestMode` unless that test build sets
+`Options.AllowTestModeLicenses` (or calls `VerifyWithOptions` with the
+opt-in).
+
 ## Building
 
 CGO is required (`CGO_ENABLED=1` plus gcc/clang; on Windows, mingw-w64 —

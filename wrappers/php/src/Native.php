@@ -29,6 +29,7 @@ hlm_ffi_client *hlm_ffi_create(const char *base_url,
                                const char *machine_name,
                                const char *license_path);
 void hlm_ffi_destroy(hlm_ffi_client *c);
+int hlm_ffi_set_allow_test_mode(hlm_ffi_client *c, int allow);
 
 int hlm_ffi_check(hlm_ffi_client *c);
 int hlm_ffi_activate(hlm_ffi_client *c, const char *receipt_code);
@@ -60,6 +61,13 @@ int hlm_ffi_verify(const char *jws,
                    const char *expected_machine_id,
                    int64_t now,
                    int *status_out);
+int hlm_ffi_verify_ex(const char *jws,
+                      const char *jwks_json,
+                      const char *expected_product_id,
+                      const char *expected_machine_id,
+                      int64_t now,
+                      int allow_test_mode,
+                      int *status_out);
 C;
 
     private static ?\FFI $ffi = null;

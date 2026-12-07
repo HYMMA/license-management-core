@@ -101,12 +101,13 @@ setState(['license_case' => 'rs256-trial-valid']);
 $env = getenv(); // full current environment (includes HLM_TIMESYNC)
 $env['HLM_MOCK_STATE'] = $stateFile;
 
+$nul = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
 $proc = proc_open(
     [PHP_BINARY, '-S', "127.0.0.1:{$port}", __DIR__ . '/mock-router.php'],
     [
-        0 => ['file', '/dev/null', 'r'],
-        1 => ['file', '/dev/null', 'w'],
-        2 => ['file', '/dev/null', 'w'],
+        0 => ['file', $nul, 'r'],
+        1 => ['file', $nul, 'w'],
+        2 => ['file', $nul, 'w'],
     ],
     $pipes,
     __DIR__,
@@ -138,18 +139,26 @@ if (!$up) {
 $BASE = "http://127.0.0.1:{$port}/api/";
 $licPath = __DIR__ . '/flow-test.lic';
 
-function makeClient(?string $base = null, ?string $path = null): LicenseClient
-{
-    return new LicenseClient(
-        baseUrl: $base ?? $GLOBALS['BASE'],
-        productId: PRODUCT,
-        clientApiKey: 'PUB_test',
-        jwksJson: $GLOBALS['JWKS'],
-        format: SignedFormat::Rs256,
-        machineId: MACHINE,
-        machineName: 'SHOP-FLOOR-01',
-        licensePath: $path,
-    );
+function makeClient(
+    ?string $base = null,
+    ?string $path = null,
+    bool $allowTestMode = false,
+): LicenseClient {
+    $args = [
+        'baseUrl' => $base ?? $GLOBALS['BASE'],
+        'productId' => PRODUCT,
+        'clientApiKey' => 'PUB_test',
+        'jwksJson' => $GLOBALS['JWKS'],
+        'format' => SignedFormat::Rs256,
+        'machineId' => MACHINE,
+        'machineName' => 'SHOP-FLOOR-01',
+        'licensePath' => $path,
+    ];
+    if ($allowTestMode) {
+        $args['allowTestModeLicenses'] = true; // otherwise the default applies
+    }
+
+    return new LicenseClient(...$args);
 }
 
 @unlink($licPath);
@@ -168,6 +177,7 @@ try {
         );
         check($c->productName() === 'CADshift Nesting', 'productName() == "CADshift Nesting"');
         check($c->trialEnd() !== null, 'trialEnd() is not null');
+        check($c->liveMode() === true, 'the trial is a live license');
 
         check(
             $c->activate('RCPT-CODE-1234') === LicenseStatus::Valid,
@@ -299,6 +309,90 @@ try {
     );
     check($c->licenseId() === 'LIC_01KWVTRYMCAGWHTCVBYFGNJDA0', 'genuine: license adopted');
     check(file_get_contents($licPath) === $paid, 'genuine: cache replaced');
+    $c->close();
+    unset($c);
+
+    // ------------------------------------------------------------------ //
+    // test-mode licenses (LiveMode false, from the sandbox)               //
+    // ------------------------------------------------------------------ //
+    $isTestMode = fn (?LicenseException $e): bool => $e !== null
+        && str_contains($e->detail, 'test-mode license');
+
+    echo "test mode: refused online by default, nothing changes\n";
+    @unlink($licPath);
+    setState(['license_case' => 'rs256-trial-testmode']);
+    $c = makeClient(path: $licPath);
+    $e = expectError(
+        fn () => $c->check(),
+        [LicenseException::TEST_MODE],
+        'first run: check() -> TEST_MODE'
+    );
+    check($isTestMode($e), 'first run: detail says why');
+    check($c->licenseId() === '', 'first run: nothing adopted');
+    check(!file_exists($licPath), 'first run: nothing cached');
+    $c->close();
+    unset($c);
+
+    setState(['license_case' => 'rs256-trial-valid']);
+    $c = makeClient(path: $licPath);
+    check($c->check() === LicenseStatus::ValidTrial, 'held: live trial');
+    $before = file_get_contents($licPath);
+    setState(['license_case' => 'rs256-trial-testmode']);
+    $e = expectError(
+        fn () => $c->refresh(),
+        [LicenseException::TEST_MODE],
+        'held: refresh() -> TEST_MODE'
+    );
+    check($isTestMode($e), 'held: detail says why');
+    check(
+        $c->status() === LicenseStatus::ValidTrial
+            && $c->licenseId() === 'LIC_01KWVTRYMCAGWHTCVBYFGNJDA0'
+            && $c->liveMode() === true,
+        'held: the live license and its status stay'
+    );
+    check(file_get_contents($licPath) === $before, 'held: cache file byte-identical');
+    $c->close();
+    unset($c);
+
+    echo "test mode: accepted online with the opt-in\n";
+    @unlink($licPath);
+    setState(['license_case' => 'rs256-trial-testmode']);
+    $c = makeClient(path: $licPath, allowTestMode: true);
+    try {
+        check($c->check() === LicenseStatus::ValidTrial, 'opt-in: check() -> ValidTrial');
+        check($c->liveMode() === false, 'opt-in: liveMode() is false');
+        check(
+            file_get_contents($licPath) === $cases['rs256-trial-testmode'],
+            'opt-in: cached'
+        );
+    } catch (\Throwable $t) {
+        check(false, 'opt-in: unexpected exception ' . $t->getMessage());
+    }
+    $c->close();
+    unset($c);
+
+    echo "test mode: import refused by default, installed with the opt-in\n";
+    $testMode = $cases['rs256-trial-testmode'];
+    file_put_contents($licPath, $paid);
+    $before = file_get_contents($licPath);
+    $c = makeClient(DEAD_BASE, $licPath);
+    $r = $c->importLicense($testMode);
+    check($r->outcome === LicenseImportOutcome::TestModeLicense, 'import -> TestModeLicense');
+    check(!$r->succeeded() && $r->installedPath === null, 'import: not installed');
+    check(str_contains($r->message, 'test-mode license'), 'import: message says why');
+    check($c->licenseId() === '', 'import: nothing adopted');
+    check(file_get_contents($licPath) === $before, 'import: cache file byte-identical');
+    $c->close();
+    unset($c);
+
+    $c = makeClient(DEAD_BASE, $licPath, true);
+    $r = $c->importLicense($testMode);
+    check(
+        $r->succeeded() && $r->installedPath === $licPath,
+        'opt-in: import -> Installed'
+    );
+    check($c->liveMode() === false, 'opt-in import: liveMode() is false');
+    check(file_get_contents($licPath) === $testMode, 'opt-in import: cache replaced');
     $c->close();
     unset($c);
 } finally {

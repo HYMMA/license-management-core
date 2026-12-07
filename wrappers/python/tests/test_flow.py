@@ -31,6 +31,9 @@ with open(os.path.join(REPO, "tests", "vectors", "vectors.json")) as f:
     VEC = json.load(f)
 CASES = {c["Name"]: c["Jws"] for c in VEC["Cases"]}
 JWKS = json.dumps([VEC["RsaJwk"]])
+TEST_MODE_MESSAGE = ("This is a test-mode license (from the license server's "
+                     "sandbox). This version of the app accepts live licenses "
+                     "only.")
 
 
 class MockApi(BaseHTTPRequestHandler):
@@ -92,11 +95,12 @@ class FlowTests(unittest.TestCase):
         self.srv.state.clear()
         self.srv.state["license_case"] = "rs256-trial-valid"
 
-    def client(self, base=None, path=None):
+    def client(self, base=None, path=None, **options):
         return LicenseClient(product_id=PRODUCT, client_api_key="PUB_test",
                              jwks_json=JWKS, base_url=base or self.base,
                              fmt=SignedFormat.RS256, machine_id=MACHINE,
-                             machine_name="SHOP-FLOOR-01", license_path=path)
+                             machine_name="SHOP-FLOOR-01", license_path=path,
+                             **options)
 
     def test_trial_activate_cache_deactivate(self):
         lic_path = os.path.join(os.path.dirname(__file__), "flow-test.lic")
@@ -109,6 +113,8 @@ class FlowTests(unittest.TestCase):
                                  "LIC_01KWVTRYMCAGWHTCVBYFGNJDA0")
                 self.assertEqual(c.product_name, "CADshift Nesting")
                 self.assertIsNotNone(c.trial_end)
+                # a trial from the live server is a live license
+                self.assertTrue(c.live_mode)
 
                 self.assertEqual(c.activate("RCPT-CODE-1234"),
                                  LicenseStatus.VALID)
@@ -129,6 +135,72 @@ class FlowTests(unittest.TestCase):
         finally:
             if os.path.exists(lic_path):
                 os.remove(lic_path)
+
+    # -- test-mode (LiveMode false) licenses -------------------------------- #
+
+    def temp_cache(self, content=None):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "cache.lic")
+        if content is not None:
+            with open(path, "w", newline="") as f:
+                f.write(content)
+        return path
+
+    def test_test_mode_license_refused_by_default(self):
+        self.srv.state["license_case"] = "rs256-trial-testmode"
+        path = self.temp_cache()
+        with self.client(path=path) as c:
+            with self.assertRaises(LicenseError) as ctx:
+                c.check()
+            self.assertEqual(ctx.exception.code, LicenseErrorCode.TEST_MODE)
+            self.assertEqual(ctx.exception.native_code, -16)
+            self.assertEqual(ctx.exception.detail, TEST_MODE_MESSAGE)
+            self.assertEqual(c.status, LicenseStatus.UNKNOWN)
+            self.assertEqual(c.license_id, "")
+        self.assertFalse(os.path.exists(path), "a refused license was cached")
+
+    def test_test_mode_license_keeps_the_held_license_and_cache(self):
+        path = self.temp_cache(CASES["rs256-paid-valid"])
+        with open(path, "rb") as f:
+            before = f.read()
+        with self.client(path=path) as c:
+            self.assertEqual(c.check(), LicenseStatus.VALID)
+            held_id, held_email = c.license_id, c.buyer_email
+
+            self.srv.state["license_case"] = "rs256-trial-testmode"
+            with self.assertRaises(LicenseError) as ctx:
+                c.refresh()
+            self.assertEqual(ctx.exception.code, LicenseErrorCode.TEST_MODE)
+
+            self.assertEqual(c.status, LicenseStatus.VALID)
+            self.assertEqual(c.license_id, held_id)
+            self.assertEqual(c.buyer_email, held_email)
+            self.assertTrue(c.live_mode)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_test_mode_license_accepted_with_opt_in(self):
+        self.srv.state["license_case"] = "rs256-trial-testmode"
+        path = self.temp_cache()
+        with self.client(path=path, allow_test_mode_licenses=True) as c:
+            self.assertEqual(c.check(), LicenseStatus.VALID_TRIAL)
+            self.assertFalse(c.live_mode)
+        with open(path) as f:
+            self.assertEqual(f.read(), CASES["rs256-trial-testmode"])
+
+    def test_only_true_opts_in(self):
+        # a value read from some setting ("false", 1) must never opt in
+        self.srv.state["license_case"] = "rs256-trial-testmode"
+        for value in ("false", "true", 1):
+            with self.subTest(value=value):
+                path = self.temp_cache()
+                with self.client(path=path,
+                                 allow_test_mode_licenses=value) as c:
+                    with self.assertRaises(LicenseError) as ctx:
+                        c.check()
+                    self.assertEqual(ctx.exception.code,
+                                     LicenseErrorCode.TEST_MODE)
 
     def test_invalid_api_key(self):
         self.srv.state["fail_status"] = 401
@@ -188,11 +260,11 @@ class ImportTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def client(self, machine=MACHINE, product=PRODUCT):
+    def client(self, machine=MACHINE, product=PRODUCT, **options):
         return LicenseClient(product_id=product, client_api_key="PUB_test",
                              jwks_json=JWKS, base_url="http://127.0.0.1:1/api/",
                              machine_id=machine, machine_name="SHOP-FLOOR-01",
-                             license_path=self.cache)
+                             license_path=self.cache, **options)
 
     def cached(self):
         with open(self.cache) as f:
@@ -242,6 +314,27 @@ class ImportTests(unittest.TestCase):
         self.assert_refused(self.client(), "definitely not a license",
                             LicenseImportOutcome.NOT_A_LICENSE_FILE,
                             "That isn't a license file.")
+
+    def test_test_mode_license_refused_and_cache_byte_identical(self):
+        with open(self.cache, "rb") as f:
+            before = f.read()
+        with self.client() as c:
+            r = c.import_license(CASES["rs256-trial-testmode"])
+            self.assertEqual(r.outcome, LicenseImportOutcome.TEST_MODE_LICENSE)
+            self.assertEqual(int(r.outcome), 7)
+            self.assertFalse(r.succeeded)
+            self.assertIsNone(r.installed_path)
+            self.assertEqual(r.message, TEST_MODE_MESSAGE)
+        with open(self.cache, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_test_mode_license_installs_with_opt_in(self):
+        with self.client(allow_test_mode_licenses=True) as c:
+            r = c.import_license(CASES["rs256-trial-testmode"])
+            self.assertEqual(r.outcome, LicenseImportOutcome.INSTALLED)
+            self.assertEqual(r.installed_path, self.cache)
+            self.assertFalse(c.live_mode)
+        self.assertEqual(self.cached(), CASES["rs256-trial-testmode"])
 
     def test_unreadable_file(self):
         with self.client() as c:

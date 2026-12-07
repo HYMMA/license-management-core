@@ -46,8 +46,17 @@ typedef enum {
     HLM_E_AUTH = -12,          /* 401/403 — bad API key */
     HLM_E_TRIAL_QUOTA = -13,   /* vendor's active-trial quota exhausted (402 trial_quota) */
     HLM_E_PAID_FORMAT_REQUIRED = -14, /* product policy: this format needs a paid receipt */
-    HLM_E_PLAN_LIMIT = -15     /* vendor plan cap reached (ALU / sandbox limits) */
+    HLM_E_PLAN_LIMIT = -15,    /* vendor plan cap reached (ALU / sandbox limits) */
+    HLM_E_TEST_MODE = -16      /* a test-mode (sandbox) license, refused unless the
+                                  vendor's code opted in (HLM_CHECK_ALLOW_TEST_MODE /
+                                  hlm_client_set_allow_test_mode); the license is
+                                  still filled in, so a UI can say what it is */
 } hlm_err;
+
+/* The end-user message for HLM_E_TEST_MODE and HLM_IMPORT_TEST_MODE. */
+#define HLM_TEST_MODE_MESSAGE \
+    "This is a test-mode license (from the license server's sandbox). " \
+    "This version of the app accepts live licenses only."
 
 const char *hlm_err_str(int err);
 
@@ -284,6 +293,30 @@ int hlm_license_check_machine(const char *jws, size_t jws_len,
                               int64_t now,
                               hlm_license *lic, hlm_status *status_out);
 
+/* Test-mode licenses (LiveMode false: issued by the license server's
+ * sandbox for a vendor's own testing) are REFUSED by every check in this
+ * library — hlm_license_check, hlm_license_check_machine, the client's
+ * online fetch and offline cache, and the license-file import — with
+ * HLM_E_TEST_MODE (HLM_IMPORT_TEST_MODE for an import). A license without
+ * a LiveMode claim is live, as before.
+ *
+ * The vendor's own test builds opt in IN CODE: this flag for the low-level
+ * calls below, hlm_client_set_allow_test_mode for the client. There is
+ * deliberately no environment variable, file or registry value for it: a
+ * customer must not be able to turn it on. */
+#define HLM_CHECK_ALLOW_TEST_MODE 0x1u
+
+/* hlm_license_check_machine with option `flags` (HLM_CHECK_*; 0 = the
+ * defaults, i.e. test-mode licenses refused). */
+int hlm_license_check_opts(const char *jws, size_t jws_len,
+                           const hlm_public_key *keys, size_t key_count,
+                           const hlm_crypto *crypto,
+                           const char *expected_product_id,
+                           const char *machine_id,
+                           const char *machine_id_legacy,
+                           int64_t now, unsigned flags,
+                           hlm_license *lic, hlm_status *status_out);
+
 /* ------------------------------------------------------------------ */
 /* Device identity helper                                              */
 /* ------------------------------------------------------------------ */
@@ -415,11 +448,12 @@ typedef enum {
     HLM_IMPORT_SIGNATURE_INVALID = 3, /* altered, or another vendor's file */
     HLM_IMPORT_WRONG_PRODUCT = 4,     /* issued for a different product */
     HLM_IMPORT_WRONG_COMPUTER = 5,    /* issued for a different computer */
-    HLM_IMPORT_WRITE_FAILED = 6       /* storage write failed */
+    HLM_IMPORT_WRITE_FAILED = 6,      /* storage write failed */
+    HLM_IMPORT_TEST_MODE = 7          /* a test-mode license, refused (not written) */
 } hlm_import_result;
 
 /* "Installed", "NotALicenseFile", "NoPublicKey", "SignatureInvalid",
- * "WrongProduct", "WrongComputer", "WriteFailed". */
+ * "WrongProduct", "WrongComputer", "WriteFailed", "TestModeLicense". */
 const char *hlm_import_result_str(int result);
 
 /* End-user message for an import outcome (the .NET SDK's wording). `lic`
@@ -454,6 +488,19 @@ int hlm_license_import(const char *document, size_t len,
                        const char *machine_id_legacy,
                        const hlm_storage *storage,
                        hlm_license *lic_out);
+
+/* hlm_license_import with option `flags` (HLM_CHECK_ALLOW_TEST_MODE
+ * installs a test-mode license; without it one is HLM_IMPORT_TEST_MODE and
+ * nothing is written). */
+int hlm_license_import_ex(const char *document, size_t len,
+                          const hlm_public_key *keys, size_t key_count,
+                          const hlm_crypto *crypto,
+                          const char *product_id,
+                          const char *machine_id,
+                          const char *machine_id_legacy,
+                          const hlm_storage *storage,
+                          unsigned flags,
+                          hlm_license *lic_out);
 
 /* Unix-seconds clock; on MCUs wire this to the RTC. */
 typedef struct {
@@ -547,6 +594,8 @@ typedef struct {
     uint32_t corr_counter;     /* per-handle correlation-id sequence */
     char buf[HLM_CLIENT_BUF];
     char resp[HLM_CLIENT_BUF];
+    int allow_test_mode;       /* set ONLY by hlm_client_set_allow_test_mode;
+                                  hlm_client_init zeroes it (= refuse) */
 } hlm_client;
 
 int hlm_client_init(hlm_client *c, const hlm_client_cfg *cfg);
@@ -572,6 +621,15 @@ int hlm_client_refresh(hlm_client *c);
  * end-user message in c->last_error. Returns an hlm_import_result, or
  * HLM_E_ARG (no storage port / NULL argument). */
 int hlm_client_import(hlm_client *c, const char *document, size_t len);
+
+/* Accept test-mode licenses (LiveMode false) on this client: call it after
+ * hlm_client_init, from the vendor's own test builds only. Without it every
+ * call refuses one with HLM_E_TEST_MODE (an import: HLM_IMPORT_TEST_MODE),
+ * leaves the client's license and its cached file as they were, and puts
+ * HLM_TEST_MODE_MESSAGE in last_error. The opt-in lives on the handle, not
+ * in hlm_client_cfg, so a caller that never sets it (including one whose
+ * config struct is not fully initialised) always gets the refusal. */
+int hlm_client_set_allow_test_mode(hlm_client *c, int allow);
 
 #ifdef __cplusplus
 }
