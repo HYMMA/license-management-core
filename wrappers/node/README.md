@@ -45,6 +45,31 @@ const { verify, machineId, machineName } = require('hymmalm');
 const status = verify(jws, jwksJson);      // throws LicenseError if tampered
 ```
 
+## Test-mode licences
+
+A licence issued by the license server's sandbox (a test API key; its
+`LiveMode` is false) is **refused by default**: `check()` / `activate()` /
+`deactivate()` / `refresh()` throw `LicenseError` with
+`code === LicenseErrorCode.TestMode` (-16), `importLicense()` answers
+`LicenseImportOutcome.TestModeLicense`, `verify()` throws `TestMode`, and
+nothing is cached: the licence already held stays.
+
+Your own test builds opt in, in code:
+
+```js
+const client = new LicenseClient({
+  // ...
+  allowTestModeLicenses: true,             // test builds only
+});
+
+verify(jws, jwksJson, productId, machineId, now, true); // allowTestMode
+```
+
+Set it only in your own test builds. It is never read from an environment
+variable, file or registry value, so a customer cannot enable it.
+
+After upgrading, any test flow that uses a test API key needs this opt-in.
+
 ## Locating the native library
 
 The wrapper looks for the shared library in this order:

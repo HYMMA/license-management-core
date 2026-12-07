@@ -33,6 +33,13 @@ extern "C" {
 
     pub fn hlm_ffi_destroy(c: *mut HlmFfiClient);
 
+    /// Test-mode licenses (LiveMode false, from the license server's
+    /// sandbox) are refused by default: check/activate/deactivate/refresh
+    /// return HLM_E_TEST_MODE (-16), an import returns 7 TestModeLicense.
+    /// `allow = 1`, called right after [`hlm_ffi_create`], accepts them —
+    /// for the vendor's own test builds only. Returns 0 or HLM_E_ARG.
+    pub fn hlm_ffi_set_allow_test_mode(c: *mut HlmFfiClient, allow: c_int) -> c_int;
+
     /// Silent check & trial bootstrap. Returns 0 (HLM_OK) or an hlm_err.
     pub fn hlm_ffi_check(c: *mut HlmFfiClient) -> c_int;
     /// Attach a purchased receipt code, then refresh.
@@ -68,7 +75,7 @@ extern "C" {
 
     /// Verify a license document exactly as the offline cache is verified,
     /// then install it at the client's license path. Returns an
-    /// `hlm_import_result` (0 Installed .. 6 WriteFailed) or a negative
+    /// `hlm_import_result` (0 Installed .. 6 WriteFailed, 7 TestModeLicense) or a negative
     /// `hlm_err`. The outcome's end-user message is in
     /// [`hlm_ffi_last_error_detail`].
     pub fn hlm_ffi_import_license(c: *mut HlmFfiClient, document: *const c_char) -> c_int;
@@ -89,12 +96,25 @@ extern "C" {
 
     /// Offline one-shot: verify a signed license string against `jwks_json`
     /// and report its status at unix time `now` (0 = system clock).
+    /// A test-mode license is HLM_E_TEST_MODE (-16).
     pub fn hlm_ffi_verify(
         jws: *const c_char,
         jwks_json: *const c_char,
         expected_product_id: *const c_char,
         expected_machine_id: *const c_char,
         now: i64,
+        status_out: *mut c_int,
+    ) -> c_int;
+
+    /// [`hlm_ffi_verify`] with the vendor's opt-in: `allow_test_mode = 1`
+    /// accepts a test-mode license (test builds only).
+    pub fn hlm_ffi_verify_ex(
+        jws: *const c_char,
+        jwks_json: *const c_char,
+        expected_product_id: *const c_char,
+        expected_machine_id: *const c_char,
+        now: i64,
+        allow_test_mode: c_int,
         status_out: *mut c_int,
     ) -> c_int;
 }

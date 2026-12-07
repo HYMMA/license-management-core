@@ -35,6 +35,38 @@ Errors are `hymmalm::LicenseError { code, detail }` — `code` is the native
 quota exceeded) and `detail` carries the server's human-readable refusal
 reason when it sent one.
 
+## Test-mode licences
+
+A licence issued by the license server's sandbox (signed for a **test** API
+key; `LiveMode` false in its payload) is **refused by default**: `check()`,
+`activate()`, `deactivate()` and `refresh()` fail with
+`LicenseError::TEST_MODE` (`-16`, "test-mode license refused"), an import
+answers `LicenseImportOutcome::TestModeLicense` and writes nothing, and
+`hymmalm::verify` fails with `-16`. The licence the client already holds and
+its cache file stay as they were. A licence with no `LiveMode` claim is live.
+
+Your own test builds opt in, in code:
+
+```rust
+let client = LicenseClient::new(LicenseClientOptions {
+    allow_test_mode_licenses: cfg!(feature = "sandbox-licensing"), // default false
+    ..options
+})?;
+
+let status = hymmalm::verify_with_options(
+    &jws, &jwks, None, None, None,
+    hymmalm::VerifyOptions { allow_test_mode_licenses: true },
+)?;
+```
+
+Set it only in builds you run yourself. There is no environment variable,
+file or registry value for it, so a customer cannot turn it on in the build
+you ship.
+
+**After upgrading:** a test flow that uses a test API key (a sandbox licence)
+now gets `-16` unless that test build sets `allow_test_mode_licenses: true`
+(or calls `verify_with_options` with the opt-in).
+
 ## Native core — self-contained build
 
 Unlike the Python/.NET wrappers, this crate **vendors the C core**: the

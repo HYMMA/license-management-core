@@ -50,7 +50,21 @@ class VectorTests(unittest.TestCase):
             jwks = jwks_of(vec)
             for case in vec["Cases"]:
                 with self.subTest(file=fname, case=case["Name"]):
-                    if case.get("Valid"):
+                    if case.get("Valid") and case.get("TestMode"):
+                        # a genuine LiveMode-false license: refused by
+                        # default, accepted only with the vendor's opt-in
+                        with self.assertRaises(LicenseError) as ctx:
+                            hymmalm.verify(case["Jws"], jwks,
+                                           now=parse_now(case))
+                        self.assertEqual(ctx.exception.code,
+                                         LicenseErrorCode.TEST_MODE)
+                        self.assertEqual(ctx.exception.native_code, -16)
+                        status = hymmalm.verify(case["Jws"], jwks,
+                                                now=parse_now(case),
+                                                allow_test_mode=True)
+                        self.assertEqual(
+                            status, STATUS_BY_NAME[case["ExpectedStatus"]])
+                    elif case.get("Valid"):
                         status = hymmalm.verify(case["Jws"], jwks,
                                                 now=parse_now(case))
                         if "ExpectedStatus" in case:
@@ -84,6 +98,26 @@ class VectorTests(unittest.TestCase):
             hymmalm.verify(case["Jws"], jwks,
                            "PRD_01KWWPEPM0N070BDAHJ7G09RGV", "WRONGMACHINE", now)
         self.assertEqual(ctx.exception.code, LicenseErrorCode.COMPUTER_MISMATCH)
+
+    def test_every_vector_file_has_a_test_mode_case(self):
+        # guards the loop above against silently testing nothing
+        for fname in VECTOR_FILES:
+            with self.subTest(file=fname):
+                self.assertTrue(any(c.get("Valid") and c.get("TestMode")
+                                    for c in load(fname)["Cases"]))
+
+    def test_opt_in_does_not_change_live_cases(self):
+        for fname in VECTOR_FILES:
+            vec = load(fname)
+            jwks = jwks_of(vec)
+            for case in vec["Cases"]:
+                if not case.get("Valid") or case.get("TestMode"):
+                    continue
+                with self.subTest(file=fname, case=case["Name"]):
+                    self.assertEqual(
+                        hymmalm.verify(case["Jws"], jwks, now=parse_now(case),
+                                       allow_test_mode=True),
+                        STATUS_BY_NAME[case["ExpectedStatus"]])
 
     def test_machine_identity(self):
         self.assertEqual(len(hymmalm.machine_id()), 52)

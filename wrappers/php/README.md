@@ -68,6 +68,32 @@ LicenseClient::machineName();   // this computer's name
 LicenseClient::verify($jws, $jwksJson, $productId, $machineId, $now); // offline one-shot
 ```
 
+## Test-mode licences
+
+A licence issued by the license server's sandbox (a test API key; its
+`LiveMode` is false) is **refused by default**: `check()` / `activate()` /
+`deactivate()` / `refresh()` throw `LicenseException` with code
+`LicenseException::TEST_MODE` (-16), `importLicense()` answers
+`LicenseImportOutcome::TestModeLicense`, `LicenseClient::verify()` throws
+`TEST_MODE`, and nothing is cached: the licence already held stays.
+
+Your own test builds opt in, in code:
+
+```php
+$client = new LicenseClient(
+    // ...
+    allowTestModeLicenses: true,                     // test builds only
+);
+// or in an options array: ['allowTestModeLicenses' => true, ...]
+
+LicenseClient::verify($jws, $jwksJson, $productId, $machineId, $now, allowTestMode: true);
+```
+
+Set it only in your own test builds. It is never read from an environment
+variable, file or registry value, so a customer cannot enable it.
+
+After upgrading, any test flow that uses a test API key needs this opt-in.
+
 ## Running the tests
 
 Plain PHP scripts, no PHPUnit. From `wrappers/php/`:

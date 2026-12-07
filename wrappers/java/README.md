@@ -13,7 +13,7 @@ marshals.
 <dependency>
     <groupId>net.hymma</groupId>
     <artifactId>hymmalm</artifactId>
-    <version>0.1.2</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
@@ -75,6 +75,31 @@ LicenseStatus s = LicenseClient.verify(jws, jwksJson,
         expectedProductId, expectedMachineId, Instant.now());
 String fingerprint = LicenseClient.machineId();   // 52-char Crockford Base32
 ```
+
+## Test-mode licences
+
+A licence issued by the license server's sandbox (a test API key; its
+`LiveMode` is false) is **refused by default**: `check()` / `activate()` /
+`deactivate()` / `refresh()` throw `LicenseException` with code
+`LicenseException.TEST_MODE` (-16), `importLicense()` answers
+`LicenseImportOutcome.TEST_MODE_LICENSE`, `LicenseClient.verify(...)` throws
+`TEST_MODE`, and nothing is cached: the licence already held stays.
+
+Your own test builds opt in, in code:
+
+```java
+LicenseClientOptions.builder()
+        // ...
+        .allowTestModeLicenses(true)   // test builds only
+        .build();
+
+LicenseClient.verify(jws, jwksJson, productId, machineId, now, true); // allowTestMode
+```
+
+Set it only in your own test builds. It is never read from an environment
+variable, file or registry value, so a customer cannot enable it.
+
+After upgrading, any test flow that uses a test API key needs this opt-in.
 
 ## Tests
 

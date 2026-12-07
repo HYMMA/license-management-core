@@ -346,6 +346,9 @@ static int end_call(hlm_client *c, int r)
         base_url_host(c->cfg.base_url, host, sizeof(host));
         hlm_net_message(c->last_net_failure, host, c->last_error,
                         sizeof(c->last_error));
+    } else if (r == HLM_E_TEST_MODE) {
+        snprintf(c->last_error, sizeof(c->last_error), "%s",
+                 HLM_TEST_MODE_MESSAGE);
     }
     return r;
 }
@@ -448,14 +451,28 @@ static void adopt_verified(hlm_client *c, const hlm_license *lic)
     c->has_license = 1;
 }
 
+static unsigned client_check_flags(const hlm_client *c)
+{
+    return c->allow_test_mode ? HLM_CHECK_ALLOW_TEST_MODE : 0u;
+}
+
+int hlm_client_set_allow_test_mode(hlm_client *c, int allow)
+{
+    if (c == NULL) return HLM_E_ARG;
+    c->allow_test_mode = allow ? 1 : 0;
+    return HLM_OK;
+}
+
 static int adopt_license(hlm_client *c, const char *jws, size_t len)
 {
     hlm_license lic;
-    int r = hlm_license_check_machine(jws, len, c->cfg.keys, c->cfg.key_count,
-                                      &c->cfg.crypto, c->cfg.product_id,
-                                      c->cfg.machine_id,
-                                      c->cfg.machine_id_legacy, c->eval_now,
-                                      &lic, NULL);
+    /* A refused file (test mode included) changes nothing: the license the
+     * client held stays, and the callers write the cache only after this. */
+    int r = hlm_license_check_opts(jws, len, c->cfg.keys, c->cfg.key_count,
+                                   &c->cfg.crypto, c->cfg.product_id,
+                                   c->cfg.machine_id,
+                                   c->cfg.machine_id_legacy, c->eval_now,
+                                   client_check_flags(c), &lic, NULL);
     if (r != HLM_OK) return r;
     adopt_verified(c, &lic);
     return HLM_OK;
@@ -736,10 +753,10 @@ int hlm_client_import(hlm_client *c, const char *document, size_t len)
 
     if (c == NULL || document == NULL) return HLM_E_ARG;
 
-    r = hlm_license_import(document, len, c->cfg.keys, c->cfg.key_count,
-                           &c->cfg.crypto, c->cfg.product_id,
-                           c->cfg.machine_id, c->cfg.machine_id_legacy,
-                           &c->cfg.storage, &lic);
+    r = hlm_license_import_ex(document, len, c->cfg.keys, c->cfg.key_count,
+                              &c->cfg.crypto, c->cfg.product_id,
+                              c->cfg.machine_id, c->cfg.machine_id_legacy,
+                              &c->cfg.storage, client_check_flags(c), &lic);
     if (r < 0) return r;
 
     hlm_import_message(r, &lic, NULL, c->last_error, sizeof(c->last_error));

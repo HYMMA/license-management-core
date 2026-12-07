@@ -80,7 +80,31 @@ foreach (['vectors.json', 'vectors-eddsa.json'] as $fname) {
     foreach ($vec['Cases'] as $case) {
         $name = $case['Name'];
         $now = parseNow($case);
-        if (!empty($case['Valid'])) {
+        if (!empty($case['Valid']) && ($case['TestMode'] ?? false) === true) {
+            // a test-mode (sandbox) license: refused by default...
+            foreach ([[], [false]] as $extra) {
+                try {
+                    LicenseClient::verify($case['Jws'], $jwks, null, null, $now, ...$extra);
+                    check(false, "{$name}: expected test-mode refusal, got success");
+                } catch (LicenseException $e) {
+                    check(
+                        $e->getCode() === LicenseException::TEST_MODE,
+                        "{$name}: refused by default with TEST_MODE (got {$e->getCode()})"
+                    );
+                }
+            }
+            // ...accepted with the vendor's opt-in
+            try {
+                $status = LicenseClient::verify($case['Jws'], $jwks, null, null, $now, true);
+                $expected = statusByName($case['ExpectedStatus']);
+                check(
+                    $status === $expected,
+                    "{$name}: allowTestMode status {$status->name} == {$expected->name}"
+                );
+            } catch (LicenseException $e) {
+                check(false, "{$name}: allowTestMode unexpected error {$e->getMessage()}");
+            }
+        } elseif (!empty($case['Valid'])) {
             try {
                 $status = LicenseClient::verify($case['Jws'], $jwks, null, null, $now);
                 if (isset($case['ExpectedStatus'])) {
@@ -169,6 +193,11 @@ $err = new LicenseException(LicenseException::SIGNATURE_INVALID);
 check(
     str_contains($err->getMessage(), 'signature'),
     'error message for -4 mentions "signature"'
+);
+check(
+    (new LicenseException(LicenseException::TEST_MODE))->getMessage()
+        === 'test-mode license refused',
+    'error message for -16 is "test-mode license refused"'
 );
 
 printf(

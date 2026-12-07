@@ -14,6 +14,7 @@ package net.hymma.licensing;
  *  -3 malformed input         -8 API rejected       -13 trial quota exceeded
  *  -4 signature invalid       -9 storage failure    -14 paid format required
  *  -5 unsupported algorithm  -10 product mismatch   -15 plan limit reached
+ *                                                   -16 test-mode license refused
  * </pre>
  */
 public class LicenseException extends RuntimeException {
@@ -35,6 +36,15 @@ public class LicenseException extends RuntimeException {
     public static final int TRIAL_QUOTA_EXCEEDED = -13;
     public static final int PAID_FORMAT_REQUIRED = -14;
     public static final int PLAN_LIMIT_REACHED = -15;
+    /**
+     * A test-mode license (LiveMode false, from the license server's sandbox)
+     * was refused. Test-mode licenses are refused by default; your own test
+     * builds opt in with
+     * {@link LicenseClientOptions.Builder#allowTestModeLicenses(boolean)} (or
+     * {@code allowTestMode} on {@link LicenseClient#verify}). A refused license
+     * changes nothing: the license held and the cached file stay.
+     */
+    public static final int TEST_MODE = -16;
 
     private final int code;
     private final String detail;

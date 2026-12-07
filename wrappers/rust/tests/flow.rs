@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use hymmalm::{LicenseClient, LicenseClientOptions, LicenseStatus, SignedFormat};
+use hymmalm::{LicenseClient, LicenseClientOptions, LicenseError, LicenseStatus, SignedFormat};
 use serde_json::Value;
 
 const PRODUCT: &str = "PRD_01KWWPEPM0N070BDAHJ7G09RGV";
@@ -38,6 +38,8 @@ struct MockState {
 struct MockServer {
     base_url: String,
     state: Arc<Mutex<MockState>>,
+    /// The vector JWS by case name (what GET /api/license serves).
+    cases: HashMap<String, String>,
 }
 
 fn reason(code: u16) -> &'static str {
@@ -174,16 +176,18 @@ fn start_mock(cases: HashMap<String, String>) -> MockServer {
     }));
 
     let thread_state = Arc::clone(&state);
+    let thread_cases = cases.clone();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            handle(&mut stream, &thread_state, &cases);
+            handle(&mut stream, &thread_state, &thread_cases);
         }
     });
 
     MockServer {
         base_url: format!("http://127.0.0.1:{port}/api/"),
         state,
+        cases,
     }
 }
 
@@ -209,12 +213,8 @@ fn load_vectors() -> (HashMap<String, String>, String) {
     (cases, jwks)
 }
 
-fn client(
-    jwks: &str,
-    base: &str,
-    path: Option<PathBuf>,
-) -> hymmalm::Result<LicenseClient> {
-    LicenseClient::new(LicenseClientOptions {
+fn options(jwks: &str, base: &str, path: Option<PathBuf>) -> LicenseClientOptions {
+    LicenseClientOptions {
         base_url: Some(base.to_string()),
         product_id: PRODUCT.to_string(),
         client_api_key: "PUB_test".to_string(),
@@ -224,7 +224,20 @@ fn client(
         machine_name: Some("SHOP-FLOOR-01".to_string()),
         license_path: path,
         ..Default::default()
-    })
+    }
+}
+
+fn client(
+    jwks: &str,
+    base: &str,
+    path: Option<PathBuf>,
+) -> hymmalm::Result<LicenseClient> {
+    LicenseClient::new(options(jwks, base, path))
+}
+
+/// The JWS the mock serves for vector case `name`.
+fn mock_case(mock: &MockServer, name: &str) -> String {
+    mock.cases[name].clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -252,6 +265,8 @@ fn full_client_flow() {
         assert_eq!(c.license_id(), "LIC_01KWVTRYMCAGWHTCVBYFGNJDA0");
         assert_eq!(c.product_name(), "CADshift Nesting");
         assert!(c.trial_end().is_some());
+        // rs256-trial-valid is a LIVE trial (LiveMode true).
+        assert!(c.live_mode(), "a live trial");
 
         assert_eq!(
             c.activate("RCPT-CODE-1234").unwrap(),
@@ -277,6 +292,61 @@ fn full_client_flow() {
         assert_eq!(
             c.deactivate().unwrap(),
             LicenseStatus::ReceiptUnregistered
+        );
+    }
+    let _ = std::fs::remove_file(&lic_path);
+
+    // -- test-mode (LiveMode false) license from the server: refused --------
+    // The client holds a working live license (cached paid file); the server
+    // hands out a test-mode one. Refused, and nothing changes: the license
+    // held, its status, and the cache file bytes.
+    {
+        let paid = mock_case(&mock, "rs256-paid-valid");
+        std::fs::write(&lic_path, &paid).unwrap();
+        mock.state.lock().unwrap().license_case = "rs256-paid-valid".to_string();
+
+        let mut c = client(&jwks, &mock.base_url, Some(lic_path.clone())).unwrap();
+        assert_eq!(c.check().unwrap(), LicenseStatus::Valid, "baseline live license");
+        let held_id = c.license_id();
+        let held_email = c.buyer_email();
+        assert!(c.live_mode());
+
+        mock.state.lock().unwrap().license_case = "rs256-trial-testmode".to_string();
+        let err = c.refresh().expect_err("a test-mode license must be refused");
+        assert_eq!(err.code, LicenseError::TEST_MODE, "test mode: {err}");
+        assert!(err.is_test_mode());
+        assert!(err.detail.contains("test-mode license"), "detail: {}", err.detail);
+        assert_eq!(c.status(), LicenseStatus::Valid, "held status stays");
+        assert_eq!(c.license_id(), held_id, "held license stays");
+        assert_eq!(c.buyer_email(), held_email, "held license stays");
+        assert!(c.live_mode(), "held license is still the live one");
+        assert_eq!(std::fs::read_to_string(&lic_path).unwrap(), paid, "cache untouched");
+    }
+    let _ = std::fs::remove_file(&lic_path);
+
+    // First run (no cache): check() itself is refused and caches nothing.
+    {
+        let mut c = client(&jwks, &mock.base_url, Some(lic_path.clone())).unwrap();
+        let err = c.check().expect_err("first-run test-mode license must be refused");
+        assert_eq!(err.code, LicenseError::TEST_MODE, "first run: {err}");
+        assert_eq!(c.status(), LicenseStatus::Unknown, "nothing adopted");
+        assert!(!lic_path.exists(), "nothing cached");
+    }
+
+    // With the vendor's opt-in (its own test builds) the same license is
+    // accepted and cached, and it reports live mode false.
+    {
+        let mut c = LicenseClient::new(LicenseClientOptions {
+            allow_test_mode_licenses: true,
+            ..options(&jwks, &mock.base_url, Some(lic_path.clone()))
+        })
+        .unwrap();
+        assert_eq!(c.check().unwrap(), LicenseStatus::ValidTrial, "opt-in accepts");
+        assert!(!c.live_mode(), "a test-mode license is not live");
+        assert_eq!(
+            std::fs::read_to_string(&lic_path).unwrap(),
+            mock_case(&mock, "rs256-trial-testmode"),
+            "opt-in caches it"
         );
     }
     let _ = std::fs::remove_file(&lic_path);

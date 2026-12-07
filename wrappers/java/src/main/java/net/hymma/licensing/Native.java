@@ -92,6 +92,8 @@ final class Native {
                     JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
     private static final MethodHandle DESTROY = down("hlm_ffi_destroy",
             FunctionDescriptor.ofVoid(ADDRESS));
+    private static final MethodHandle SET_ALLOW_TEST_MODE = down("hlm_ffi_set_allow_test_mode",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
     private static final MethodHandle CHECK = down("hlm_ffi_check",
             FunctionDescriptor.of(JAVA_INT, ADDRESS));
     private static final MethodHandle ACTIVATE = down("hlm_ffi_activate",
@@ -141,6 +143,9 @@ final class Native {
     private static final MethodHandle VERIFY = down("hlm_ffi_verify",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS,
                     JAVA_LONG, ADDRESS));
+    private static final MethodHandle VERIFY_EX = down("hlm_ffi_verify_ex",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS,
+                    JAVA_LONG, JAVA_INT, ADDRESS));
 
     private Native() {
     }
@@ -192,6 +197,15 @@ final class Native {
     static void destroy(MemorySegment c) {
         try {
             DESTROY.invokeExact(c);
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    /** hlm_ffi_set_allow_test_mode: 1 accepts test-mode licenses, 0 refuses them. */
+    static int setAllowTestMode(MemorySegment c, boolean allow) {
+        try {
+            return (int) SET_ALLOW_TEST_MODE.invokeExact(c, allow ? 1 : 0);
         } catch (Throwable t) {
             throw rethrow(t);
         }
@@ -404,6 +418,22 @@ final class Native {
             int r = (int) VERIFY.invokeExact(cstr(a, jws), cstr(a, jwksJson),
                     cstr(a, expectedProductId), cstr(a, expectedMachineId),
                     now, out);
+            statusOut[0] = out.get(JAVA_INT, 0);
+            return r;
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    /** hlm_ffi_verify_ex: {@link #verify} with the vendor's test-mode opt-in. */
+    static int verifyEx(String jws, String jwksJson, String expectedProductId,
+            String expectedMachineId, long now, boolean allowTestMode,
+            int[] statusOut) {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment out = a.allocate(JAVA_INT);
+            int r = (int) VERIFY_EX.invokeExact(cstr(a, jws), cstr(a, jwksJson),
+                    cstr(a, expectedProductId), cstr(a, expectedMachineId),
+                    now, allowTestMode ? 1 : 0, out);
             statusOut[0] = out.get(JAVA_INT, 0);
             return r;
         } catch (Throwable t) {

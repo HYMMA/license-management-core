@@ -25,6 +25,14 @@
 //
 // Thread-safety follows the native handle: one *Client per goroutine,
 // or serialize calls yourself.
+//
+// Test-mode licenses: a license issued by the license server's sandbox
+// (a test API key; LiveMode false) is refused by default — client calls
+// fail with ErrTestMode, an import answers ImportTestModeLicense, Verify
+// fails with ErrTestMode. Your own test builds opt in with
+// Options.AllowTestModeLicenses / VerifyWithOptions. The opt-in exists only
+// in code — never an environment variable, file or registry value — so a
+// customer cannot enable it in your shipped build.
 package hymmalm
 
 /*
@@ -109,6 +117,11 @@ const (
 	ErrTrialQuotaExceeded   = -13
 	ErrPaidFormatRequired   = -14
 	ErrPlanLimitReached     = -15
+	// ErrTestMode: a test-mode (sandbox, LiveMode false) license, refused
+	// because the client was not created with Options.AllowTestModeLicenses
+	// (or Verify was used instead of VerifyWithOptions with the opt-in).
+	// The license held and the cache file are unchanged.
+	ErrTestMode = -16
 )
 
 // NetworkFailure says why the license server could not be reached
@@ -142,6 +155,7 @@ const (
 	ImportWrongProduct     ImportOutcome = 4 // issued for a different product
 	ImportWrongComputer    ImportOutcome = 5 // issued for a different computer
 	ImportWriteFailed      ImportOutcome = 6 // could not write the license path
+	ImportTestModeLicense  ImportOutcome = 7 // a test-mode license, refused (nothing written) without Options.AllowTestModeLicenses
 )
 
 // String returns the .NET-compatible name ("Installed", ...).
@@ -284,8 +298,26 @@ func MachineName() (string, error) {
 // against jwksJSON and reports its status at now (pass the zero
 // time.Time for the system clock). expectedProductID and
 // expectedMachineID are optional binding checks; pass "" to skip.
-// It returns a *Error when the string is tampered or malformed.
+// It returns a *Error when the string is tampered or malformed, and a
+// *Error with Code ErrTestMode for a test-mode (sandbox) license — see
+// VerifyWithOptions for the opt-in.
 func Verify(jws, jwksJSON, expectedProductID, expectedMachineID string, now time.Time) (Status, error) {
+	return VerifyWithOptions(jws, jwksJSON, expectedProductID, expectedMachineID, now, VerifyOptions{})
+}
+
+// VerifyOptions configures VerifyWithOptions. The zero value is Verify.
+type VerifyOptions struct {
+	// AllowTestModeLicenses accepts a test-mode (sandbox, LiveMode false)
+	// license. Default false: one is refused with ErrTestMode. Set it only
+	// in your own test builds; a customer cannot enable it.
+	AllowTestModeLicenses bool
+}
+
+// VerifyWithOptions is Verify with options. With
+// VerifyOptions.AllowTestModeLicenses a test-mode license is accepted and
+// its status returned; without it (the zero value) it fails with
+// ErrTestMode.
+func VerifyWithOptions(jws, jwksJSON, expectedProductID, expectedMachineID string, now time.Time, opts VerifyOptions) (Status, error) {
 	cJws := C.CString(jws)
 	defer C.free(unsafe.Pointer(cJws))
 	cJwks := C.CString(jwksJSON)
@@ -299,8 +331,12 @@ func Verify(jws, jwksJSON, expectedProductID, expectedMachineID string, now time
 	if !now.IsZero() {
 		unix = C.int64_t(now.Unix())
 	}
+	var allow C.int
+	if opts.AllowTestModeLicenses {
+		allow = 1
+	}
 	var status C.int
-	if r := C.hlm_ffi_verify(cJws, cJwks, cProd, cMach, unix, &status); r != 0 {
+	if r := C.hlm_ffi_verify_ex(cJws, cJwks, cProd, cMach, unix, allow, &status); r != 0 {
 		return StatusUnknown, &Error{Code: int(r)}
 	}
 	return Status(status), nil
@@ -324,6 +360,17 @@ type Options struct {
 	MachineID    string // "" => derive from hardware
 	MachineName  string // "" => this computer's name
 	LicensePath  string // "" => no offline cache; else the .lic cache file
+
+	// AllowTestModeLicenses accepts test-mode licenses (LiveMode false,
+	// issued by the license server's sandbox for a test API key). Default
+	// false: such a license is refused everywhere — Check/Activate/
+	// Deactivate/Refresh fail with ErrTestMode, an import is
+	// ImportTestModeLicense — and nothing is cached.
+	//
+	// Set it only in your own test builds (e.g. behind a build tag). The
+	// library never reads it from an environment variable, file or
+	// registry value, so a customer cannot turn it on.
+	AllowTestModeLicenses bool
 }
 
 // Client is the high-level licensing client
@@ -363,6 +410,12 @@ func New(opts Options) (*Client, error) {
 		return nil, errors.New("hymmalm: hlm_ffi_create rejected the options " +
 			"(missing product/key/JWKS, or no machine fingerprint available " +
 			"on this platform)")
+	}
+	if opts.AllowTestModeLicenses {
+		if r := C.hlm_ffi_set_allow_test_mode(h, 1); r != 0 {
+			C.hlm_ffi_destroy(h)
+			return nil, &Error{Code: int(r)}
+		}
 	}
 	return &Client{h: h}, nil
 }

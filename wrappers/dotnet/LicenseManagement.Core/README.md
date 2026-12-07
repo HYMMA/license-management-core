@@ -38,6 +38,31 @@ catch (LicenseException ex) when (ex.Error == LicenseError.PaidFormatRequired)
 }
 ```
 
+## Test-mode licences
+
+A licence issued by the license server's sandbox (a test API key; `LiveMode`
+false in the licence) is **refused by default**: `Check`, `Activate`,
+`Deactivate` and `Refresh` throw `LicenseException` with
+`LicenseError.TestMode`, `ImportLicense` returns
+`LicenseImportOutcome.TestModeLicense` and writes nothing, and
+`LicenseClient.Verify` throws `LicenseError.TestMode`. A working licence is
+never replaced by a refused one.
+
+To accept test-mode licences, opt in **in your own test builds only**:
+
+```csharp
+#if TEST_BUILD
+    options.AllowTestModeLicenses = true;      // default false
+#endif
+var status = LicenseClient.Verify(jws, jwks, allowTestMode: true); // offline check
+```
+
+The switch exists only in your code: it is never read from an environment
+variable, file or registry, so a customer cannot enable it.
+
+**After upgrading:** test flows that use a test API key now need this opt-in,
+or they fail with `LicenseError.TestMode`.
+
 Native libraries for win-x64, linux-x64 and osx-arm64 are included under
 `runtimes/`. .NET Framework consumers should copy the matching `hymmalm`
 library next to the executable.

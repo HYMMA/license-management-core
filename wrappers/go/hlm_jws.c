@@ -24,6 +24,7 @@ const char *hlm_err_str(int err)
     case HLM_E_TRIAL_QUOTA: return "vendor trial quota exhausted";
     case HLM_E_PAID_FORMAT_REQUIRED: return "this license format requires a paid receipt";
     case HLM_E_PLAN_LIMIT: return "vendor plan limit reached";
+    case HLM_E_TEST_MODE: return "test-mode license refused";
     default: return "unknown error";
     }
 }

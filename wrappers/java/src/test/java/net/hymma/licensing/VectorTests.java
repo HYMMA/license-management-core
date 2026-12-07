@@ -70,10 +70,26 @@ final class VectorTests {
                 String jws = (String) c.get("Jws");
                 Instant now = parseNow(c);
                 boolean valid = Boolean.TRUE.equals(c.get("Valid"));
+                boolean testMode = Boolean.TRUE.equals(c.get("TestMode"));
                 String expected = (String) c.get("ExpectedStatus");
 
                 t.test("vector " + fname + " / " + c.get("Name"), () -> {
-                    if (valid) {
+                    if (valid && testMode) {
+                        // a test-mode (sandbox) license: refused by default...
+                        LicenseException e = expectLicenseError(
+                                () -> LicenseClient.verify(jws, jwks, null, null, now));
+                        assertEquals(LicenseException.TEST_MODE, e.code(),
+                                "test-mode license refused by default");
+                        e = expectLicenseError(() -> LicenseClient.verify(
+                                jws, jwks, null, null, now, false));
+                        assertEquals(LicenseException.TEST_MODE, e.code(),
+                                "test-mode license refused with allowTestMode=false");
+                        // ...accepted with the vendor's opt-in
+                        LicenseStatus status =
+                                LicenseClient.verify(jws, jwks, null, null, now, true);
+                        assertEquals(STATUS_BY_NAME.get(expected), status,
+                                "status with allowTestMode");
+                    } else if (valid) {
                         LicenseStatus status =
                                 LicenseClient.verify(jws, jwks, null, null, now);
                         if (expected != null) {
@@ -135,6 +151,9 @@ final class VectorTests {
                     new LicenseException(LicenseException.SIGNATURE_INVALID);
             assertTrue(e.getMessage().contains("signature"),
                     "message should mention 'signature': " + e.getMessage());
+            assertEquals("test-mode license refused",
+                    new LicenseException(LicenseException.TEST_MODE).getMessage(),
+                    "name of -16");
         });
     }
 

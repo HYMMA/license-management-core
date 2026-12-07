@@ -108,7 +108,12 @@ final class FlowTests {
     // ------------------------------------------------------------------ //
 
     static LicenseClient client(String jwks, String base, String licPath) {
-        return new LicenseClient(LicenseClientOptions.builder()
+        return client(jwks, base, licPath, false);
+    }
+
+    static LicenseClient client(String jwks, String base, String licPath,
+            boolean allowTestModeLicenses) {
+        LicenseClientOptions.Builder b = LicenseClientOptions.builder()
                 .baseUrl(base)
                 .productId(PRODUCT)
                 .clientApiKey("PUB_test")
@@ -116,8 +121,11 @@ final class FlowTests {
                 .format(SignedFormat.RS256)
                 .machineId(MACHINE)
                 .machineName("SHOP-FLOOR-01")
-                .licensePath(licPath)
-                .build());
+                .licensePath(licPath);
+        if (allowTestModeLicenses) {
+            b.allowTestModeLicenses(true);
+        }
+        return new LicenseClient(b.build());
     }
 
     @SuppressWarnings("unchecked")
@@ -152,6 +160,7 @@ final class FlowTests {
                                 "productName");
                         assertTrue(c.trialEnd().isPresent(),
                                 "trialEnd should be present");
+                        assertTrue(c.liveMode(), "the trial is a live license");
 
                         assertEquals(LicenseStatus.VALID,
                                 c.activate("RCPT-CODE-1234"), "activate");
@@ -285,6 +294,98 @@ final class FlowTests {
                     }
                 } finally {
                     Files.deleteIfExists(dir.resolve("downloaded.lic"));
+                    Files.deleteIfExists(cache);
+                    Files.deleteIfExists(dir);
+                }
+            });
+
+            // -- test-mode licenses (LiveMode false, from the sandbox) ------ //
+
+            t.test("test mode: refused online by default, nothing changes", () -> {
+                api.reset();
+                Path dir = Files.createTempDirectory("hlm-java-testmode-");
+                Path cache = dir.resolve("cache.lic");
+                try {
+                    // first run: refused, nothing adopted or cached
+                    api.licenseCase = "rs256-trial-testmode";
+                    try (LicenseClient c = client(jwks, base, cache.toString())) {
+                        LicenseException e = expectLicenseError(c::check);
+                        assertEquals(LicenseException.TEST_MODE, e.code(), "error code");
+                        assertTrue(e.detail().contains("test-mode license"),
+                                "detail says why: " + e.detail());
+                        assertEquals("", c.licenseId(), "nothing adopted");
+                        assertTrue(!Files.exists(cache), "nothing cached");
+                    }
+
+                    // a live license is held; the server then hands out a
+                    // test-mode one: refused, the license held and the cache stay
+                    api.licenseCase = "rs256-trial-valid";
+                    try (LicenseClient c = client(jwks, base, cache.toString())) {
+                        assertEquals(LicenseStatus.VALID_TRIAL, c.check(), "live trial");
+                        byte[] before = Files.readAllBytes(cache);
+
+                        api.licenseCase = "rs256-trial-testmode";
+                        LicenseException e = expectLicenseError(c::refresh);
+                        assertEquals(LicenseException.TEST_MODE, e.code(), "error code");
+                        assertEquals(LicenseStatus.VALID_TRIAL, c.status(), "status held");
+                        assertEquals("LIC_01KWVTRYMCAGWHTCVBYFGNJDA0", c.licenseId(),
+                                "license held");
+                        assertTrue(c.liveMode(), "the held license is still live");
+                        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(cache)),
+                                "cache file byte-identical");
+                    }
+                } finally {
+                    Files.deleteIfExists(cache);
+                    Files.deleteIfExists(dir);
+                }
+            });
+
+            t.test("test mode: accepted online with the opt-in", () -> {
+                api.reset();
+                api.licenseCase = "rs256-trial-testmode";
+                Path dir = Files.createTempDirectory("hlm-java-testmode-");
+                Path cache = dir.resolve("cache.lic");
+                try (LicenseClient c = client(jwks, base, cache.toString(), true)) {
+                    assertEquals(LicenseStatus.VALID_TRIAL, c.check(), "check");
+                    assertTrue(!c.liveMode(), "liveMode is false");
+                    assertEquals("LIC_01KWVTRYMCAGWHTCVBYFGNJDA0", c.licenseId(),
+                            "licenseId");
+                    assertEquals(jwsByCase.get("rs256-trial-testmode"),
+                            Files.readString(cache), "cached");
+                } finally {
+                    Files.deleteIfExists(cache);
+                    Files.deleteIfExists(dir);
+                }
+            });
+
+            t.test("test mode: import refused by default, installed with the opt-in", () -> {
+                Path dir = Files.createTempDirectory("hlm-java-testmode-");
+                Path cache = dir.resolve("cache.lic");
+                String testMode = jwsByCase.get("rs256-trial-testmode");
+                Files.writeString(cache, jwsByCase.get("rs256-paid-valid"));
+                byte[] before = Files.readAllBytes(cache);
+                try {
+                    try (LicenseClient c = client(jwks, DEAD_URL, cache.toString())) {
+                        LicenseImportResult r = c.importLicense(testMode);
+                        assertEquals(LicenseImportOutcome.TEST_MODE_LICENSE, r.outcome(),
+                                "outcome");
+                        assertTrue(!r.succeeded(), "not succeeded");
+                        assertTrue(r.installedPath().isEmpty(), "no installedPath");
+                        assertTrue(r.message().contains("test-mode license"),
+                                "message: " + r.message());
+                        assertEquals("", c.licenseId(), "nothing adopted");
+                        assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(cache)),
+                                "cache file byte-identical");
+                    }
+                    try (LicenseClient c = client(jwks, DEAD_URL, cache.toString(), true)) {
+                        LicenseImportResult r = c.importLicense(testMode);
+                        assertTrue(r.succeeded(), "opt-in: " + r);
+                        assertEquals(cache.toString(), r.installedPath().orElse(""),
+                                "installedPath");
+                        assertTrue(!c.liveMode(), "liveMode is false");
+                        assertEquals(testMode, Files.readString(cache), "cache replaced");
+                    }
+                } finally {
                     Files.deleteIfExists(cache);
                     Files.deleteIfExists(dir);
                 }

@@ -19,6 +19,15 @@ import java.util.Optional;
  * <p>One instance per thread, or serialize calls yourself — same rule as the
  * native handle it wraps.
  *
+ * <p>Test-mode licenses (LiveMode false, issued by the license server's sandbox
+ * for a test API key) are refused by default: check / activate / deactivate /
+ * refresh throw {@link LicenseException} with {@link LicenseException#TEST_MODE},
+ * an import answers {@link LicenseImportOutcome#TEST_MODE_LICENSE}, and nothing
+ * is cached. Set
+ * {@link LicenseClientOptions.Builder#allowTestModeLicenses(boolean)} only in
+ * your own test builds; there is no environment variable, file or registry
+ * value for it, so a customer cannot enable it.
+ *
  * <pre>{@code
  * try (var client = new LicenseClient(LicenseClientOptions.builder()
  *         .productId("PRD_01KWWPEPM0N070BDAHJ7G09RGV")
@@ -50,6 +59,13 @@ public final class LicenseClient implements AutoCloseable {
             throw new IllegalArgumentException(
                     "hlm_ffi_create rejected the options (missing product/key/"
                     + "JWKS, or no hardware fingerprint available on this platform)");
+        }
+        if (options.allowTestModeLicenses()) {
+            int r = Native.setAllowTestMode(handle, true);
+            if (r != 0) {
+                close();
+                throw new LicenseException(r);
+            }
         }
     }
 
@@ -205,14 +221,29 @@ public final class LicenseClient implements AutoCloseable {
      * {@code jwksJson} and report its status at {@code now} (null uses the
      * system clock). Throws {@link LicenseException} when the string is
      * tampered or malformed, or when it is bound to a different product or
-     * machine than expected.
+     * machine than expected. A test-mode license (from the license server's
+     * sandbox) is refused with {@link LicenseException#TEST_MODE}; see the
+     * overload with {@code allowTestMode}.
      */
     public static LicenseStatus verify(String jws, String jwksJson,
             String expectedProductId, String expectedMachineId, Instant now) {
+        return verify(jws, jwksJson, expectedProductId, expectedMachineId, now,
+                false);
+    }
+
+    /**
+     * {@link #verify(String, String, String, String, Instant)} with the
+     * vendor's test-mode opt-in: {@code allowTestMode = true} accepts a
+     * test-mode license (LiveMode false). Pass true only in your own test
+     * builds; false refuses one with {@link LicenseException#TEST_MODE}.
+     */
+    public static LicenseStatus verify(String jws, String jwksJson,
+            String expectedProductId, String expectedMachineId, Instant now,
+            boolean allowTestMode) {
         long unix = now == null ? 0 : now.getEpochSecond();
         int[] status = new int[1];
-        int r = Native.verify(jws, jwksJson, expectedProductId,
-                expectedMachineId, unix, status);
+        int r = Native.verifyEx(jws, jwksJson, expectedProductId,
+                expectedMachineId, unix, allowTestMode, status);
         if (r != 0) {
             throw new LicenseException(r);
         }

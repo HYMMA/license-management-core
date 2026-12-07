@@ -66,6 +66,14 @@ HLM_API hlm_ffi_client *hlm_ffi_create(const char *base_url,
 
 HLM_API void hlm_ffi_destroy(hlm_ffi_client *c);
 
+/* Test-mode licenses (LiveMode false, from the license server's sandbox)
+ * are refused by default: check/activate/deactivate/refresh return
+ * HLM_E_TEST_MODE (-16), an import returns 7 TestModeLicense, nothing is
+ * cached and a working license stays. The vendor's own TEST builds call this
+ * with allow=1 right after hlm_ffi_create. There is no environment variable,
+ * file or registry value for it: a customer cannot turn it on. */
+HLM_API int hlm_ffi_set_allow_test_mode(hlm_ffi_client *c, int allow);
+
 /* Silent check & trial bootstrap. Returns 0 (HLM_OK) or an hlm_err. */
 HLM_API int hlm_ffi_check(hlm_ffi_client *c);
 
@@ -112,7 +120,8 @@ HLM_API const char *hlm_ffi_network_failure_name(int failure);
  * license_path; a file that fails verification never replaces the existing
  * one. Returns an hlm_import_result:
  *   0 Installed, 1 NotALicenseFile, 2 NoPublicKey, 3 SignatureInvalid,
- *   4 WrongProduct, 5 WrongComputer, 6 WriteFailed
+ *   4 WrongProduct, 5 WrongComputer, 6 WriteFailed, 7 TestModeLicense
+ *   (refused unless hlm_ffi_set_allow_test_mode)
  * or HLM_E_ARG (-1) for a NULL argument or a client created without
  * license_path. Never touches the network. */
 HLM_API int hlm_ffi_import_license(hlm_ffi_client *c, const char *document);
@@ -136,13 +145,24 @@ HLM_API int hlm_ffi_machine_name(char *out, int cap);
 
 /* Offline one-shot: verify a signed license string against jwks_json and
  * report its status at unix time `now` (pass 0 for the system clock).
- * Returns HLM_OK and writes the status enum into *status_out. */
+ * Returns HLM_OK and writes the status enum into *status_out. A test-mode
+ * license is HLM_E_TEST_MODE (see hlm_ffi_verify_ex for the opt-in). */
 HLM_API int hlm_ffi_verify(const char *jws,
                            const char *jwks_json,
                            const char *expected_product_id,
                            const char *expected_machine_id,
                            int64_t now,
                            int *status_out);
+
+/* hlm_ffi_verify, which refuses a test-mode license (HLM_E_TEST_MODE),
+ * with the vendor's opt-in: allow_test_mode=1 accepts one (test builds). */
+HLM_API int hlm_ffi_verify_ex(const char *jws,
+                              const char *jwks_json,
+                              const char *expected_product_id,
+                              const char *expected_machine_id,
+                              int64_t now,
+                              int allow_test_mode,
+                              int *status_out);
 
 #ifdef __cplusplus
 }

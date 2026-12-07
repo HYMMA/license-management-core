@@ -46,8 +46,8 @@ impl Fixture {
         Fixture { dir, cache, cases, jwks }
     }
 
-    fn client(&self, product: &str, machine: &str) -> LicenseClient {
-        LicenseClient::new(LicenseClientOptions {
+    fn options(&self, product: &str, machine: &str) -> LicenseClientOptions {
+        LicenseClientOptions {
             base_url: Some("http://127.0.0.1:1/api/".into()),
             product_id: product.into(),
             client_api_key: "PUB_test".into(),
@@ -56,12 +56,19 @@ impl Fixture {
             machine_name: Some("SHOP-FLOOR-01".into()),
             license_path: Some(self.cache.clone()),
             ..Default::default()
-        })
-        .unwrap()
+        }
+    }
+
+    fn client(&self, product: &str, machine: &str) -> LicenseClient {
+        LicenseClient::new(self.options(product, machine)).unwrap()
     }
 
     fn cached(&self) -> String {
         std::fs::read_to_string(&self.cache).unwrap()
+    }
+
+    fn cached_bytes(&self) -> Vec<u8> {
+        std::fs::read(&self.cache).unwrap()
     }
 }
 
@@ -118,4 +125,40 @@ fn refusals_leave_the_cache_untouched() {
     assert_eq!(r.outcome, LicenseImportOutcome::NotALicenseFile);
     assert!(r.message.starts_with("The file could not be read"), "{}", r.message);
     assert_eq!(f.cached(), trial);
+}
+
+#[test]
+fn test_mode_license_is_refused_by_default() {
+    let f = Fixture::new("testmode-refused");
+    let before = f.cached_bytes();
+    let src = f.dir.join("sandbox.lic");
+    std::fs::write(&src, &f.cases["rs256-trial-testmode"]).unwrap();
+
+    let mut c = f.client(PRODUCT, MACHINE);
+    let r = c.import_license(&f.cases["rs256-trial-testmode"]).unwrap();
+    assert_eq!(r.outcome, LicenseImportOutcome::TestModeLicense, "{r:?}");
+    assert!(!r.succeeded());
+    assert_eq!(r.installed_path, None);
+    assert!(r.message.contains("This is a test-mode license"), "{}", r.message);
+    assert_eq!(f.cached_bytes(), before, "cache must stay byte-identical");
+
+    let r = c.import_license_file(&src).unwrap();
+    assert_eq!(r.outcome, LicenseImportOutcome::TestModeLicense, "{r:?}");
+    assert_eq!(f.cached_bytes(), before, "cache must stay byte-identical");
+}
+
+#[test]
+fn test_mode_license_installs_with_opt_in() {
+    let f = Fixture::new("testmode-optin");
+    let mut c = LicenseClient::new(LicenseClientOptions {
+        allow_test_mode_licenses: true,
+        ..f.options(PRODUCT, MACHINE)
+    })
+    .unwrap();
+    let r = c.import_license(&f.cases["rs256-trial-testmode"]).unwrap();
+    assert!(r.succeeded(), "{r:?}");
+    assert_eq!(r.installed_path, Some(f.cache.clone()));
+    assert_eq!(c.license_id(), "LIC_01KWVTRYMCAGWHTCVBYFGNJDA0");
+    assert!(!c.live_mode(), "a test-mode license is not live");
+    assert_eq!(f.cached(), f.cases["rs256-trial-testmode"]);
 }
