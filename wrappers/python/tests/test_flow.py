@@ -189,6 +189,19 @@ class FlowTests(unittest.TestCase):
         with open(path) as f:
             self.assertEqual(f.read(), CASES["rs256-trial-testmode"])
 
+    def test_only_true_opts_in(self):
+        # a value read from some setting ("false", 1) must never opt in
+        self.srv.state["license_case"] = "rs256-trial-testmode"
+        for value in ("false", "true", 1):
+            with self.subTest(value=value):
+                path = self.temp_cache()
+                with self.client(path=path,
+                                 allow_test_mode_licenses=value) as c:
+                    with self.assertRaises(LicenseError) as ctx:
+                        c.check()
+                    self.assertEqual(ctx.exception.code,
+                                     LicenseErrorCode.TEST_MODE)
+
     def test_invalid_api_key(self):
         self.srv.state["fail_status"] = 401
         with self.client() as c:

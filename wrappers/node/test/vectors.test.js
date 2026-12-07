@@ -78,6 +78,14 @@ test('all vector cases', () => {
   }
 });
 
+test('every vector file has a test-mode case', () => {
+  // guards 'all vector cases' against silently testing no test-mode case
+  for (const fname of VECTOR_FILES) {
+    const n = load(fname).Cases.filter((c) => c.Valid && c.TestMode === true).length;
+    assert.ok(n > 0, `${fname}: test-mode cases ${n}`);
+  }
+});
+
 test('product and machine binding', () => {
   const vec = load('vectors.json');
   const jwks = jwksOf(vec);

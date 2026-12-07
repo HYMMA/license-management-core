@@ -45,14 +45,14 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Wrappers (each refuses by default; the opt-in is set in code at creation)
 
-| Wrapper | Version | Client opt-in | Offline verify opt-in | Error / import outcome |
+| Wrapper | Version (every package is published at the tag's version, v0.3.0) | Client opt-in | Offline verify opt-in | Error / import outcome |
 |---|---|---|---|---|
 | .NET (`LicenseManagement.Core`) | from the tag | `LicenseClientOptions.AllowTestModeLicenses` | `Verify(..., allowTestMode: true)` | `LicenseError.TestMode` / `LicenseImportOutcome.TestModeLicense` |
-| Python (`hymmalm`) | 0.2.0 | `LicenseClient(..., allow_test_mode_licenses=True)` | `verify(..., allow_test_mode=True)` | `LicenseErrorCode.TEST_MODE` / `LicenseImportOutcome.TEST_MODE_LICENSE` |
-| Rust (`hymmalm`) | 0.2.0 | `LicenseClientOptions::allow_test_mode_licenses` | `verify_with_options(.., VerifyOptions { allow_test_mode_licenses: true })` | `LicenseError::TEST_MODE` / `LicenseImportOutcome::TestModeLicense` |
+| Python (`hymmalm`) | 0.3.0 | `LicenseClient(..., allow_test_mode_licenses=True)` | `verify(..., allow_test_mode=True)` | `LicenseErrorCode.TEST_MODE` / `LicenseImportOutcome.TEST_MODE_LICENSE` |
+| Rust (`hymmalm`) | 0.3.0 | `LicenseClientOptions::allow_test_mode_licenses` | `verify_with_options(.., VerifyOptions { allow_test_mode_licenses: true })` | `LicenseError::TEST_MODE` / `LicenseImportOutcome::TestModeLicense` |
 | Go | tag `wrappers/go/v0.3.0` | `Options.AllowTestModeLicenses` | `VerifyWithOptions(.., VerifyOptions{AllowTestModeLicenses: true})` | `ErrTestMode` / `ImportTestModeLicense` |
-| Java | 0.2.0 | `LicenseClientOptions.Builder.allowTestModeLicenses(true)` | `verify(..., now, true)` | `LicenseException.TEST_MODE` / `LicenseImportOutcome.TEST_MODE_LICENSE` |
-| Node | 0.2.0 | `{ allowTestModeLicenses: true }` | `verify(..., now, true)` | `LicenseErrorCode.TestMode` / `LicenseImportOutcome.TestModeLicense` |
+| Java | 0.3.0 | `LicenseClientOptions.Builder.allowTestModeLicenses(true)` | `verify(..., now, true)` | `LicenseException.TEST_MODE` / `LicenseImportOutcome.TEST_MODE_LICENSE` |
+| Node | 0.3.0 | `{ allowTestModeLicenses: true }` | `verify(..., now, true)` | `LicenseErrorCode.TestMode` / `LicenseImportOutcome.TestModeLicense` |
 | PHP | from the tag | `allowTestModeLicenses: true` | `verify(..., allowTestMode: true)` | `LicenseException::TEST_MODE` / `LicenseImportOutcome::TestModeLicense` |
 
 The existing `verify` / `Verify` call shapes keep working and refuse.

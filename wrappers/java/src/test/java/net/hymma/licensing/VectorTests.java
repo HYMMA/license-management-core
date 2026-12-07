@@ -65,6 +65,14 @@ final class VectorTests {
         for (String fname : VECTOR_FILES) {
             Map<String, Object> vec = load(fname);
             String jwks = jwksOf(vec);
+            // guards the loop below against silently testing no test-mode case
+            long testModeCases = ((List<Object>) vec.get("Cases")).stream()
+                    .map(o -> (Map<String, Object>) o)
+                    .filter(c -> Boolean.TRUE.equals(c.get("Valid"))
+                            && Boolean.TRUE.equals(c.get("TestMode")))
+                    .count();
+            t.test("vector " + fname + " has a test-mode case", () ->
+                    assertTrue(testModeCases > 0, "test-mode cases in " + fname));
             for (Object caseObj : (List<Object>) vec.get("Cases")) {
                 Map<String, Object> c = (Map<String, Object>) caseObj;
                 String jws = (String) c.get("Jws");

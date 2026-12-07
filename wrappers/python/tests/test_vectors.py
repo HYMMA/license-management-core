@@ -106,6 +106,22 @@ class VectorTests(unittest.TestCase):
                 self.assertTrue(any(c.get("Valid") and c.get("TestMode")
                                     for c in load(fname)["Cases"]))
 
+    def test_verify_only_true_opts_in(self):
+        for fname in VECTOR_FILES:
+            vec = load(fname)
+            jwks = jwks_of(vec)
+            for case in vec["Cases"]:
+                if not case.get("TestMode"):
+                    continue
+                for value in ("false", 1):
+                    with self.subTest(file=fname, value=value):
+                        with self.assertRaises(hymmalm.LicenseError) as ctx:
+                            hymmalm.verify(case["Jws"], jwks,
+                                           now=parse_now(case),
+                                           allow_test_mode=value)
+                        self.assertEqual(ctx.exception.code,
+                                         hymmalm.LicenseErrorCode.TEST_MODE)
+
     def test_opt_in_does_not_change_live_cases(self):
         for fname in VECTOR_FILES:
             vec = load(fname)

@@ -321,7 +321,7 @@ def verify(jws: str, jwks_json: str,
     r = _lib().hlm_ffi_verify_ex(_enc(jws), _enc(jwks_json),
                                  _enc(expected_product_id),
                                  _enc(expected_machine_id), unix,
-                                 1 if allow_test_mode else 0,
+                                 1 if allow_test_mode is True else 0,
                                  ctypes.byref(status))
     if r != 0:
         raise LicenseError(r)
@@ -366,7 +366,9 @@ class LicenseClient:
             raise ValueError(
                 "hlm_ffi_create rejected the options (missing product/key/"
                 "JWKS, or no machine fingerprint available on this platform)")
-        if allow_test_mode_licenses:
+        # Only the bool True opts in: a truthy value such as the string
+        # "false" read from some setting must never turn it on.
+        if allow_test_mode_licenses is True:
             r = _lib().hlm_ffi_set_allow_test_mode(self._h, 1)
             if r != 0:
                 self.close()

@@ -49,6 +49,9 @@ status = hymmalm.verify(jws_string, jwks_json, allow_test_mode=True)
 
 The switch exists only in your code: it is never read from an environment
 variable, file or registry, so a customer cannot enable it.
+Never bind it to a settings file, a command-line flag or anything else a
+customer can edit: that would hand them the switch. Use a compile-time
+constant or a separate test build.
 
 **After upgrading:** test flows that use a test API key now need this
 opt-in, or they fail with `LicenseErrorCode.TEST_MODE`.

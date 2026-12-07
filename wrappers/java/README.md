@@ -13,7 +13,7 @@ marshals.
 <dependency>
     <groupId>net.hymma</groupId>
     <artifactId>hymmalm</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 ```
 
@@ -98,6 +98,9 @@ LicenseClient.verify(jws, jwksJson, productId, machineId, now, true); // allowTe
 
 Set it only in your own test builds. It is never read from an environment
 variable, file or registry value, so a customer cannot enable it.
+Never bind it to a settings file, a command-line flag or anything else a
+customer can edit: that would hand them the switch. Use a compile-time
+constant or a separate test build.
 
 After upgrading, any test flow that uses a test API key needs this opt-in.
 

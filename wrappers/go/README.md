@@ -74,7 +74,9 @@ status, err := hymmalm.VerifyWithOptions(jws, jwks, "", "", time.Time{},
 
 Set it only in builds you run yourself. There is no environment variable,
 file or registry value for it, so a customer cannot turn it on in the build
-you ship.
+you ship. Never bind it to a settings file, a command-line flag or anything else a
+customer can edit: that would hand them the switch. Use a compile-time
+constant or a separate test build.
 
 **After upgrading:** a test flow that uses a test API key (a sandbox licence)
 now gets `ErrTestMode` unless that test build sets

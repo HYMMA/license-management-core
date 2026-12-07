@@ -77,6 +77,12 @@ foreach (['vectors.json', 'vectors-eddsa.json'] as $fname) {
     echo "{$fname}:\n";
     $vec = loadVectors($fname);
     $jwks = jwksOf($vec);
+    // guards the loop below against silently testing no test-mode case
+    $testModeCases = count(array_filter(
+        $vec['Cases'],
+        fn($c) => !empty($c['Valid']) && ($c['TestMode'] ?? false) === true
+    ));
+    check($testModeCases > 0, "{$fname}: has a test-mode case ({$testModeCases})");
     foreach ($vec['Cases'] as $case) {
         $name = $case['Name'];
         $now = parseNow($case);

@@ -265,7 +265,8 @@ that mirrors the concepts of `LicenseManagement.EndUser.Test`:
   `hlm_ffi_set_allow_test_mode`, `HLM_CHECK_ALLOW_TEST_MODE` or
   `hlm_ffi_verify_ex(..., 1, ...)`, or the wrapper's
   `AllowTestModeLicenses` option. There is no environment variable, file or
-  registry value for it, so a customer cannot turn it on.
+  registry value for it, so a customer cannot turn it on. Never bind it to a
+  settings file, a command-line flag or anything else a customer can edit.
 
 ## Scope & roadmap
 
