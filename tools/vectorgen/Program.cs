@@ -65,12 +65,18 @@ object Computer() => new
     Name = "SHOP-FLOOR-01",
 };
 
-object TrialLicense() => new
+object TrialLicense() => TrialLicenseIn(liveMode: true);
+
+// The same trial issued by the server's TEST mode (sandbox): LiveMode false. The library
+// refuses it unless the vendor's code opts in (HLM_CHECK_ALLOW_TEST_MODE).
+object TestModeTrialLicense() => TrialLicenseIn(liveMode: false);
+
+object TrialLicenseIn(bool liveMode) => new
 {
     Created = "2026-07-01T09:15:00",
     Id = "LIC_01KWVTRYMCAGWHTCVBYFGNJDA0",
     Status = "ValidTrial",
-    LiveMode = false,
+    LiveMode = liveMode,
     TrialEndDate = "2026-07-20T13:44:38.2833333",
     // FILE expiries sit in 2098 on purpose. The flow tests run against the real clock, and
     // the client never evaluates below it (clock-tamper floor), so a 2026 expiry turned every
@@ -136,10 +142,12 @@ object ReceiptExpiredLicense() => new
 // ---- cases ------------------------------------------------------------------
 var cases = new List<object>();
 
+// TestMode: the payload says LiveMode false. Such a case verifies (signature, status) only
+// with the test-mode opt-in; the default check refuses it (HLM_E_TEST_MODE).
 void AddCase(string name, string jws, bool valid, string? nowUtc = null,
-             string? expectedStatus = null, string? licenseId = null)
+             string? expectedStatus = null, string? licenseId = null, bool testMode = false)
     => cases.Add(new { Name = name, Jws = jws, Valid = valid, NowUtc = nowUtc,
-                       ExpectedStatus = expectedStatus, LicenseId = licenseId });
+                       ExpectedStatus = expectedStatus, LicenseId = licenseId, TestMode = testMode });
 
 var rsTrial = SignRs256(TrialLicense());
 AddCase("rs256-trial-valid", rsTrial, true, "2026-07-10T00:00:00Z",
@@ -148,6 +156,10 @@ AddCase("rs256-trial-lapsed", rsTrial, true, "2026-07-25T00:00:00Z",
         "ValidTrial", null); // server status trusted until FILE expiry...
 AddCase("rs256-file-expired", rsTrial, true, "2098-11-01T00:00:00Z",
         "Expired", null);
+
+var rsTestModeTrial = SignRs256(TestModeTrialLicense());
+AddCase("rs256-trial-testmode", rsTestModeTrial, true, "2026-07-10T00:00:00Z",
+        "ValidTrial", "LIC_01KWVTRYMCAGWHTCVBYFGNJDA0", testMode: true);
 
 var rsPaid = SignRs256(PaidLicense());
 AddCase("rs256-paid-valid", rsPaid, true, "2026-07-10T00:00:00Z",

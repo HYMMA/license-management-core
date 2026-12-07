@@ -419,7 +419,7 @@ static void run_case(int el, const hlm_crypto *crypto, const char *backend)
 {
     static char jws[65536];
     char name[64], status_name[32], lic_id[64], now_str[40];
-    int t, valid = 1;
+    int t, valid = 1, test_mode = 0;
     int64_t now = 0;
     hlm_license lic;
     hlm_status status;
@@ -442,8 +442,26 @@ static void run_case(int el, const hlm_crypto *crypto, const char *backend)
     if (t >= 0 && hlm_json_string(&vec, t, now_str, sizeof(now_str)) != (size_t)-1)
         hlm_parse_iso8601(now_str, strlen(now_str), &now);
 
+    t = hlm_json_member(&vec, el, "TestMode");
+    if (t >= 0) hlm_json_bool(&vec, t, &test_mode);
+
     r = hlm_license_check(jws, strlen(jws), keys, key_count, crypto,
                           NULL, NULL, now, &lic, &status);
+
+    if (valid && test_mode) {
+        /* a genuine test-mode license: refused by default, the license still
+         * filled in (so a UI can say what it is); accepted with the opt-in */
+        snprintf(label, sizeof(label), "case %s refused by default [%s]", name, backend);
+        CHECK(r == HLM_E_TEST_MODE && lic.live_mode == 0 && lic.id[0] != '\0', label);
+        if (r != HLM_E_TEST_MODE) printf("  -> got %s\n", hlm_err_str(r));
+        r = hlm_license_check_opts(jws, strlen(jws), keys, key_count, crypto,
+                                   NULL, NULL, NULL, now,
+                                   HLM_CHECK_ALLOW_TEST_MODE, &lic, &status);
+    } else if (valid) {
+        /* a live license, or one with no LiveMode claim (legacy): live */
+        snprintf(label, sizeof(label), "case %s is live [%s]", name, backend);
+        CHECK(r != HLM_OK || lic.live_mode == 1, label);
+    }
 
     snprintf(label, sizeof(label), "case %s [%s]", name, backend);
     if (valid) {

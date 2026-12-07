@@ -68,6 +68,7 @@ static char jws_paid[8192];         /* rs256-paid-valid    Expires 2098-12-01 */
 static char jws_unregistered[8192]; /* rs256-receipt-unregistered             */
 static char jws_legacy[8192];       /* rs256-legacy-trial  (no Status claim)  */
 static char jws_tampered[8192];     /* rs256-tampered-payload                 */
+static char jws_testmode[8192];     /* rs256-trial-testmode (LiveMode false)  */
 
 static int load_vectors(const char *path)
 {
@@ -1290,6 +1291,220 @@ static void test_import_ffi_file(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Test-mode licenses (LiveMode false): refused unless the vendor opts in */
+/* ------------------------------------------------------------------ */
+
+static const mock_step TESTMODE_REFRESH_STEPS[] = {
+    STEP_POST_COMPUTER(201),
+    STEP_GET_COMPUTER,
+    STEP_POST_LICENSE(409),
+    STEP_GET_LICENSE(jws_testmode),
+};
+
+/* The client holds a working live license; the server hands out a test-mode
+ * one (an app built with a test key). Refused, and NOTHING changes: the
+ * license held, its status, and the cached file. */
+static void test_testmode_online_refused_keeps_state(void)
+{
+    mock_http http = { TESTMODE_REFRESH_STEPS, 4, 0, 0 };
+    mock_store store = { {0}, 0, 0, 0 };
+
+    store_preload(&store, jws_paid);
+    setup(&g_client, &http, &store, T_2026_07_10, 0, NULL, NULL);
+    CHECK(hlm_client_check(&g_client) == HLM_OK &&
+              g_client.status == HLM_STATUS_VALID,
+          "test mode online: baseline live license from the cache");
+
+    CHECK(hlm_client_refresh(&g_client) == HLM_E_TEST_MODE,
+          "test mode online: refused");
+    CHECK(http.next == 4, "test mode online: the server was asked");
+    CHECK(g_client.has_license && g_client.status == HLM_STATUS_VALID &&
+              g_client.license.live_mode == 1 && g_client.license.has_receipt,
+          "test mode online: the live license and its status stay");
+    CHECK(store.writes == 0 && strcmp(store.data, jws_paid) == 0,
+          "test mode online: the cached file is not replaced");
+    CHECK(strstr(g_client.last_error, "test-mode license") != NULL,
+          "test mode online: says why");
+    CHECK(strcmp(hlm_err_str(HLM_E_TEST_MODE), "test-mode license refused") == 0,
+          "test mode online: error name");
+}
+
+/* First run, no cache: a test-mode license from the server is not cached
+ * and leaves the client with no license. */
+static void test_testmode_online_refused_first_run(void)
+{
+    mock_http http = { TESTMODE_REFRESH_STEPS, 4, 0, 0 };
+    mock_store store = { {0}, 0, 0, 0 };
+
+    setup(&g_client, &http, &store, T_2026_07_10, 0, NULL, NULL);
+    CHECK(hlm_client_check(&g_client) == HLM_E_TEST_MODE,
+          "test mode first run: refused");
+    CHECK(!g_client.has_license && store.writes == 0 && store.len == 0,
+          "test mode first run: nothing adopted or cached");
+}
+
+/* A test-mode file already in the cache (put there by a build that
+ * accepted it) is not used: the client goes to the server, as for any
+ * cache it cannot use, and adopts the live license it gets. */
+static void test_testmode_cache_not_used(void)
+{
+    const mock_step steps[] = {
+        STEP_POST_COMPUTER(201),
+        STEP_GET_COMPUTER,
+        STEP_POST_LICENSE(409),
+        STEP_GET_LICENSE(jws_trial),
+    };
+    mock_http http = { steps, 4, 0, 0 };
+    mock_store store = { {0}, 0, 0, 0 };
+
+    store_preload(&store, jws_testmode);
+    setup(&g_client, &http, &store, T_2026_07_10, 0, NULL, NULL);
+    CHECK(hlm_client_check(&g_client) == HLM_OK && http.next == 4,
+          "test mode cache: not used, live license fetched");
+    CHECK(g_client.license.live_mode == 1 &&
+              g_client.status == HLM_STATUS_VALID_TRIAL &&
+              strcmp(store.data, jws_trial) == 0,
+          "test mode cache: replaced by the live license");
+}
+
+/* With the vendor's opt-in (its test builds) the same license is accepted
+ * online, cached, and imported. */
+static void test_testmode_opt_in(void)
+{
+    mock_http http = { TESTMODE_REFRESH_STEPS, 4, 0, 0 };
+    mock_store store = { {0}, 0, 0, 0 };
+
+    setup(&g_client, &http, &store, T_2026_07_10, 0, NULL, NULL);
+    CHECK(hlm_client_set_allow_test_mode(&g_client, 1) == HLM_OK,
+          "test mode opt-in: set");
+    CHECK(hlm_client_check(&g_client) == HLM_OK &&
+              g_client.status == HLM_STATUS_VALID_TRIAL &&
+              g_client.license.live_mode == 0,
+          "test mode opt-in: online license accepted");
+    CHECK(store.writes == 1 && strcmp(store.data, jws_testmode) == 0,
+          "test mode opt-in: cached");
+
+    store.len = 0;
+    store.data[0] = '\0';
+    store.writes = 0;
+    setup(&g_client, NULL, &store, T_2026_07_10, 0, NULL, NULL);
+    hlm_client_set_allow_test_mode(&g_client, 1);
+    CHECK(hlm_client_import(&g_client, jws_testmode, strlen(jws_testmode)) ==
+              HLM_IMPORT_INSTALLED &&
+              strcmp(store.data, jws_testmode) == 0,
+          "test mode opt-in: import installed");
+
+    /* setup() re-inits the client: the opt-in does not survive an init */
+    setup(&g_client, NULL, &store, T_2026_07_10, 0, NULL, NULL);
+    CHECK(g_client.allow_test_mode == 0,
+          "test mode opt-in: hlm_client_init resets it to refuse");
+    CHECK(hlm_client_set_allow_test_mode(NULL, 1) == HLM_E_ARG,
+          "test mode opt-in: NULL client");
+}
+
+/* An imported test-mode file: refused, nothing written, nothing adopted. */
+static void test_testmode_import_refused(void)
+{
+    expect_refused(jws_testmode, NULL, NULL, HLM_IMPORT_TEST_MODE,
+                   "This is a test-mode license", "import test mode");
+    CHECK(strcmp(hlm_import_result_str(HLM_IMPORT_TEST_MODE),
+                 "TestModeLicense") == 0,
+          "import test mode: outcome name");
+}
+
+/* Low-level calls: refused by default, accepted with the flag; a license
+ * with no LiveMode claim (legacy) is live. */
+static void test_testmode_low_level(void)
+{
+    hlm_license lic;
+    hlm_status st;
+    hlm_crypto crypto = hlm_crypto_portable();
+
+    CHECK(hlm_license_check(jws_testmode, strlen(jws_testmode), keys,
+                            key_count, &crypto, PRODUCT_ID, MACHINE_ID,
+                            T_2026_07_10, &lic, &st) == HLM_E_TEST_MODE &&
+              strcmp(lic.id, LICENSE_ID) == 0,
+          "low level: hlm_license_check refuses test mode, license filled");
+    CHECK(hlm_license_check_machine(jws_testmode, strlen(jws_testmode), keys,
+                                    key_count, &crypto, PRODUCT_ID,
+                                    MACHINE_ID, NULL, T_2026_07_10, &lic,
+                                    &st) == HLM_E_TEST_MODE,
+          "low level: hlm_license_check_machine refuses test mode");
+    CHECK(hlm_license_check_opts(jws_testmode, strlen(jws_testmode), keys,
+                                 key_count, &crypto, PRODUCT_ID, MACHINE_ID,
+                                 NULL, T_2026_07_10, HLM_CHECK_ALLOW_TEST_MODE,
+                                 &lic, &st) == HLM_OK &&
+              st == HLM_STATUS_VALID_TRIAL,
+          "low level: accepted with HLM_CHECK_ALLOW_TEST_MODE");
+    CHECK(hlm_license_check(jws_trial, strlen(jws_trial), keys, key_count,
+                            &crypto, PRODUCT_ID, MACHINE_ID, T_2026_07_10,
+                            &lic, &st) == HLM_OK &&
+              lic.live_mode == 1 && st == HLM_STATUS_VALID_TRIAL,
+          "low level: a live trial is unchanged");
+    CHECK(hlm_license_check(jws_legacy, strlen(jws_legacy), keys, key_count,
+                            &crypto, PRODUCT_ID, MACHINE_ID, T_2026_07_10,
+                            &lic, &st) == HLM_OK &&
+              lic.live_mode == 1,
+          "low level: no LiveMode claim is live");
+}
+
+/* Through the FFI: verify refuses, verify_ex with the opt-in accepts, and a
+ * client without hlm_ffi_set_allow_test_mode refuses an import. */
+static void test_testmode_ffi(void)
+{
+    static char jwks[2048];
+    static char got[8192];
+    const char *lic_path = "hlm_testmode_cache.lic";
+    const char *src = "hlm_testmode_src.lic";
+    hlm_ffi_client *fc;
+    int status = -1;
+    int t = hlm_json_member(&vec, 0, "RsaJwk");
+    size_t n = (size_t)(vec.toks[t].end - vec.toks[t].start);
+
+    memcpy(jwks, vec.src + vec.toks[t].start, n);
+    jwks[n] = '\0';
+
+    CHECK(hlm_ffi_verify(jws_testmode, jwks, PRODUCT_ID, MACHINE_ID,
+                         T_2026_07_10, &status) == HLM_E_TEST_MODE,
+          "ffi verify: test mode refused");
+    CHECK(hlm_ffi_verify_ex(jws_testmode, jwks, PRODUCT_ID, MACHINE_ID,
+                            T_2026_07_10, 1, &status) == HLM_OK &&
+              status == HLM_STATUS_VALID_TRIAL,
+          "ffi verify_ex: accepted with the opt-in");
+    CHECK(hlm_ffi_verify_ex(jws_testmode, jwks, PRODUCT_ID, MACHINE_ID,
+                            T_2026_07_10, 0, &status) == HLM_E_TEST_MODE,
+          "ffi verify_ex: refused without it");
+    CHECK(hlm_ffi_verify(jws_trial, jwks, PRODUCT_ID, MACHINE_ID,
+                         T_2026_07_10, &status) == HLM_OK &&
+              status == HLM_STATUS_VALID_TRIAL,
+          "ffi verify: live trial unchanged");
+
+    CHECK(write_file(lic_path, jws_paid) == 0 && write_file(src, jws_testmode) == 0,
+          "ffi test mode: seed files");
+    fc = hlm_ffi_create(BASE_URL, PRODUCT_ID, API_KEY, jwks, 1, 0, MACHINE_ID,
+                        MACHINE_NAME, lic_path);
+    CHECK(fc != NULL, "ffi test mode: create");
+    if (fc != NULL) {
+        CHECK(hlm_ffi_import_license_file(fc, src) == HLM_IMPORT_TEST_MODE,
+              "ffi import test mode: refused by default");
+        CHECK(read_file(lic_path, got, sizeof(got)) > 0 &&
+                  strcmp(got, jws_paid) == 0,
+              "ffi import test mode: cache file untouched");
+        CHECK(strstr(hlm_ffi_last_error_detail(fc), "test-mode license") != NULL,
+              "ffi import test mode: message");
+        CHECK(hlm_ffi_set_allow_test_mode(fc, 1) == HLM_OK &&
+                  hlm_ffi_import_license_file(fc, src) == HLM_IMPORT_INSTALLED &&
+                  hlm_ffi_live_mode(fc) == 0,
+              "ffi import test mode: installed after the opt-in");
+        hlm_ffi_destroy(fc);
+    }
+    CHECK(hlm_ffi_set_allow_test_mode(NULL, 1) == HLM_E_ARG,
+          "ffi set_allow_test_mode: NULL client");
+    remove(lic_path);
+    remove(src);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(int argc, char **argv)
 {
@@ -1307,12 +1522,21 @@ int main(int argc, char **argv)
                      sizeof(jws_unregistered)) != 0 ||
         get_case_jws("rs256-legacy-trial", jws_legacy, sizeof(jws_legacy)) != 0 ||
         get_case_jws("rs256-tampered-payload", jws_tampered,
-                     sizeof(jws_tampered)) != 0) {
+                     sizeof(jws_tampered)) != 0 ||
+        get_case_jws("rs256-trial-testmode", jws_testmode,
+                     sizeof(jws_testmode)) != 0) {
         printf("missing vector cases\n");
         return 2;
     }
 
     test_check_full_chain();
+    test_testmode_online_refused_keeps_state();
+    test_testmode_online_refused_first_run();
+    test_testmode_cache_not_used();
+    test_testmode_opt_in();
+    test_testmode_import_refused();
+    test_testmode_low_level();
+    test_testmode_ffi();
     test_conflict_is_success();
     test_cached_offline();
     test_tampered_cache_refetches();
