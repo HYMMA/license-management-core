@@ -101,12 +101,13 @@ setState(['license_case' => 'rs256-trial-valid']);
 $env = getenv(); // full current environment (includes HLM_TIMESYNC)
 $env['HLM_MOCK_STATE'] = $stateFile;
 
+$nul = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
 $proc = proc_open(
     [PHP_BINARY, '-S', "127.0.0.1:{$port}", __DIR__ . '/mock-router.php'],
     [
-        0 => ['file', '/dev/null', 'r'],
-        1 => ['file', '/dev/null', 'w'],
-        2 => ['file', '/dev/null', 'w'],
+        0 => ['file', $nul, 'r'],
+        1 => ['file', $nul, 'w'],
+        2 => ['file', $nul, 'w'],
     ],
     $pipes,
     __DIR__,
