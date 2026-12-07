@@ -256,6 +256,16 @@ that mirrors the concepts of `LicenseManagement.EndUser.Test`:
   exposes where the license lives. The portal must hand out the portable
   (JWS) format this library reads — the .NET SDK's XML file is
   `NotALicenseFile` here.
+- **Test-mode licenses are refused** (SDK 4.0.0 `AllowTestModeLicenses`; this
+  library 0.3.0): a license from the server's test mode (sandbox) carries
+  `LiveMode: false`; every check refuses it with `HLM_E_TEST_MODE` (an import:
+  `TestModeLicense`), caches nothing and keeps the license already held. A
+  license without the claim is live. **After upgrading, test builds that use a
+  test API key need the opt-in, in code:** `hlm_client_set_allow_test_mode` /
+  `hlm_ffi_set_allow_test_mode`, `HLM_CHECK_ALLOW_TEST_MODE` or
+  `hlm_ffi_verify_ex(..., 1, ...)`, or the wrapper's
+  `AllowTestModeLicenses` option. There is no environment variable, file or
+  registry value for it, so a customer cannot turn it on.
 
 ## Scope & roadmap
 

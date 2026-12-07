@@ -6,6 +6,78 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - Unreleased
+
+### Changed (behaviour change)
+
+- **Test-mode licenses are refused by default.** A license issued by the
+  license server's test mode (sandbox) carries `LiveMode: false`. It was
+  accepted like a live one; now every check refuses it with
+  `HLM_E_TEST_MODE` (-16, "test-mode license refused"): `hlm_license_check`,
+  `hlm_license_check_machine`, the client's online fetch and offline cache,
+  `hlm_ffi_verify`, and the license-file import (new outcome
+  `HLM_IMPORT_TEST_MODE` = 7, `TestModeLicense`). The check runs after the
+  signature and the product/computer bindings, and the license is still
+  filled in so a UI can say what it is. A refused license changes nothing:
+  it is not cached, a license the client already held stays (status
+  included), and an import writes nothing. A test-mode file found in the
+  cache is not used: the client fetches, as for any cache it cannot use.
+  `last_error` / `hlm_ffi_last_error_detail` carries
+  `HLM_TEST_MODE_MESSAGE`. A license without a `LiveMode` claim is live, as
+  before.
+- **Upgrading: test builds need the opt-in, in code.** Test flows that use a
+  test API key must opt in after the upgrade:
+  `hlm_client_set_allow_test_mode(c, 1)` after `hlm_client_init`,
+  `HLM_CHECK_ALLOW_TEST_MODE` with `hlm_license_check_opts` /
+  `hlm_license_import_ex`, `hlm_ffi_set_allow_test_mode(c, 1)` after
+  `hlm_ffi_create`, `hlm_ffi_verify_ex(..., allow_test_mode = 1, ...)`, or the
+  wrapper's `AllowTestModeLicenses` option. There is deliberately no
+  environment variable, file or registry value for it: a customer must not be
+  able to turn it on. A library cannot see the caller's build type, so
+  "release builds refuse" means "refuse unless the vendor's code opts in".
+
+### Added
+
+- `hlm_license_check_opts`, `hlm_license_import_ex`, `HLM_CHECK_ALLOW_TEST_MODE`,
+  `hlm_client_set_allow_test_mode`, `hlm_ffi_set_allow_test_mode`,
+  `hlm_ffi_verify_ex`, `HLM_E_TEST_MODE`, `HLM_IMPORT_TEST_MODE`,
+  `HLM_TEST_MODE_MESSAGE`.
+
+### Wrappers (each refuses by default; the opt-in is set in code at creation)
+
+| Wrapper | Version | Client opt-in | Offline verify opt-in | Error / import outcome |
+|---|---|---|---|---|
+| .NET (`LicenseManagement.Core`) | from the tag | `LicenseClientOptions.AllowTestModeLicenses` | `Verify(..., allowTestMode: true)` | `LicenseError.TestMode` / `LicenseImportOutcome.TestModeLicense` |
+| Python (`hymmalm`) | 0.2.0 | `LicenseClient(..., allow_test_mode_licenses=True)` | `verify(..., allow_test_mode=True)` | `LicenseErrorCode.TEST_MODE` / `LicenseImportOutcome.TEST_MODE_LICENSE` |
+| Rust (`hymmalm`) | 0.2.0 | `LicenseClientOptions::allow_test_mode_licenses` | `verify_with_options(.., VerifyOptions { allow_test_mode_licenses: true })` | `LicenseError::TEST_MODE` / `LicenseImportOutcome::TestModeLicense` |
+| Go | tag `wrappers/go/v0.3.0` | `Options.AllowTestModeLicenses` | `VerifyWithOptions(.., VerifyOptions{AllowTestModeLicenses: true})` | `ErrTestMode` / `ImportTestModeLicense` |
+| Java | 0.2.0 | `LicenseClientOptions.Builder.allowTestModeLicenses(true)` | `verify(..., now, true)` | `LicenseException.TEST_MODE` / `LicenseImportOutcome.TEST_MODE_LICENSE` |
+| Node | 0.2.0 | `{ allowTestModeLicenses: true }` | `verify(..., now, true)` | `LicenseErrorCode.TestMode` / `LicenseImportOutcome.TestModeLicense` |
+| PHP | from the tag | `allowTestModeLicenses: true` | `verify(..., allowTestMode: true)` | `LicenseException::TEST_MODE` / `LicenseImportOutcome::TestModeLicense` |
+
+The existing `verify` / `Verify` call shapes keep working and refuse.
+
+### Binary compatibility
+
+- `hlm_client_cfg` is **unchanged**: the opt-in is not a config field. It is
+  `hlm_client.allow_test_mode`, appended at the end of `hlm_client`, which
+  `hlm_client_init` zeroes (= refuse) and only
+  `hlm_client_set_allow_test_mode` sets. So a caller compiled against the 0.2
+  header passes the same `hlm_client_cfg` as before and gets the refusal;
+  there is no field it could leave uninitialised. `hlm_client` grows by one
+  `int`: code that embeds or allocates the struct itself must be rebuilt
+  against the 0.3 header, as for every release so far (the struct carries no
+  size or version field; the C API is consumed from source). Linking an
+  object compiled against the 0.2 header with 0.3 code is NOT supported: its
+  `hlm_client` is smaller than `hlm_client_init` clears. Through the shared
+  library (the only binary interface) an old caller gets the refusal. The shared
+  library's ABI is the `hlm_ffi_*` surface, where the client is an opaque
+  handle: existing exports are unchanged and the two new ones are additions.
+- Test vectors: `rs256-trial-valid` (and its EdDSA re-signing) is now a live
+  trial (`LiveMode: true`); the new `rs256-trial-testmode` /
+  `eddsa-trial-testmode` cases carry `LiveMode: false` and `"TestMode": true`.
+  `vectors.json` was regenerated (fresh RSA/EC keys).
+
 ## [0.2.0] - 2026-10-15
 
 ### Added
