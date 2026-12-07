@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-08
+
+0.3.0 with the publishing fixes; no library or wrapper code changed. The v0.3.0 tag reached
+crates.io, PyPI, Maven Central and the GitHub release, but not NuGet or npm, and its Go tag was
+not pushed. 0.3.1 is the first version with the test-mode refusal on NuGet
+(`LicenseManagement.Core`) and npm (`hymmalm`), and Go gets `wrappers/go/v0.3.1`.
+
+### Fixed
+
+- **NuGet publishing** uses nuget.org trusted publishing: the job exchanges its GitHub OIDC
+  token for a short-lived key (`NuGet/login`, pinned to a commit). The stored API key it used
+  had expired.
+- **npm publishing** passes `--allow-same-version` to `npm version`: package.json already
+  carries the release version, and without it npm stopped with "Version not changed" (npm has
+  neither 0.2.0 nor 0.3.0 for this reason).
+
 ## [0.3.0] - 2026-12-08
 
 ### Changed (behaviour change)
